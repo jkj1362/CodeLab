@@ -34,8 +34,29 @@ Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Name: "{userprograms}\펜 주석"; Filename: "{app}\PenAnnotationOverlay.exe"; WorkingDir: "{app}"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PenAnnotationOverlay"; ValueData: """{app}\PenAnnotationOverlay.exe"" --background"; Flags: uninsdeletevalue; Tasks: startlogin
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PenAnnotationOverlay"; ValueData: """{app}\PenAnnotationOverlay.exe"" --pen-watch"; Flags: uninsdeletevalue; Tasks: startlogin
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "PenAnnotationOverlay"; Flags: deletevalue; Tasks: not startlogin
 
 [Run]
-Filename: "{app}\PenAnnotationOverlay.exe"; Parameters: "--background"; Description: "태블릿 감지 시작"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\PenAnnotationOverlay.exe"; Parameters: "--pen-watch"; Description: "태블릿 감지 시작"; Flags: postinstall nowait skipifsilent
+
+[UninstallRun]
+Filename: "{app}\PenAnnotationOverlay.exe"; Parameters: "--stop-pen-watch"; Flags: waituntilterminated skipifdoesntexist
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Result := '';
+  if CheckForMutexes('Local\PenAnnotationOverlay.PenWatch') then
+  begin
+    if not Exec(ExpandConstant('{app}\PenAnnotationOverlay.exe'), '--stop-pen-watch', '',
+      SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+      Result := '펜 감지기를 종료할 수 없습니다.'
+    else if ExitCode <> 0 then
+      Result := '펜 감지기를 종료할 수 없습니다.'
+    else if CheckForMutexes('Local\PenAnnotationOverlay') then
+      Result := '펜 주석을 종료한 뒤 다시 시도하세요.';
+  end;
+end;

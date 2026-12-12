@@ -57,11 +57,37 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $app 'PenAnnotationOverlay.exe'))) { throw 'Installed app missing.' }
           if ((Get-Item -LiteralPath (Join-Path $app 'Models/ggml-base.bin')).Length -ne 147951465) { throw 'Installed model missing.' }
           $startup = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'PenAnnotationOverlay'
-          if ($startup -ne ('"' + (Join-Path $app 'PenAnnotationOverlay.exe') + '" --background')) { throw 'Unexpected startup command.' }
+          if ($startup -ne ('"' + (Join-Path $app 'PenAnnotationOverlay.exe') + '" --pen-watch')) { throw 'Unexpected startup command.' }
+      - name: Verify reinstall while the watcher is running
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA 'Programs/PenAnnotationOverlay/PenAnnotationOverlay.exe'
+          $installer = Join-Path $env:RUNNER_TEMP 'pen-installer/PenAnnotationOverlay-Setup-x64.exe'
+          $watcher = Start-Process -FilePath $app -ArgumentList '--pen-watch' -PassThru -WindowStyle Hidden
+          $ready = $false
+          try {
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              if ($watcher.HasExited) { throw 'Watcher exited unexpectedly.' }
+              $mutex = $null
+              if ([Threading.Mutex]::TryOpenExisting('Local\PenAnnotationOverlay.PenWatch', [ref]$mutex)) {
+                $mutex.Dispose()
+                $ready = $true
+                break
+              }
+              Start-Sleep -Milliseconds 100
+            }
+            if (-not $ready) { throw 'Watcher mutex was not created.' }
+            $setup = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=startlogin' -PassThru -Wait -WindowStyle Hidden
+            if ($setup.ExitCode -ne 0) { throw "Reinstall failed: $($setup.ExitCode)" }
+            if (-not $watcher.WaitForExit(5000)) { throw 'Reinstall left the old watcher running.' }
+          } finally {
+            if (-not $watcher.HasExited) {
+              Start-Process -FilePath $app -ArgumentList '--stop-pen-watch' -Wait -WindowStyle Hidden
+            }
+          }
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'pen-installer/PenAnnotationOverlay-Setup-x64.exe'
-          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with optional login startup, automatic pen tablet detection and a bundled offline Korean dictation model. Detected tablets open the toolbar in regular cursor mode. The X button hides the toolbar without closing the app, and pen activity restores it. The toolbar follows the cursor monitor when pen input is detected in cursor mode. Alt+Q opens drawing on that monitor; each monitor keeps its own annotations."
+          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with a bundled offline Korean dictation model and optional login startup. Fixes a stylus stroke-format crash when drawing over an existing annotation and prevents overlapping overlays during a restart. The background watcher pauses during drawing, resumes in cursor mode, and opens the toolbar on the pen cursor monitor after the app has closed."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

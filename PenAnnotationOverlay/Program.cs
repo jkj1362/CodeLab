@@ -16,14 +16,29 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        bool background = Array.IndexOf(args, "--background") >= 0;
-        using var showRequest = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PenAnnotationOverlay.Show");
-        using var instance = new Mutex(true, @"Local\PenAnnotationOverlay", out bool firstInstance);
-        if (!firstInstance)
+        if (Array.IndexOf(args, "--stop-pen-watch") >= 0)
         {
-            if (!background) showRequest.Set();
+            Environment.ExitCode = PenWakeWatcher.Stop();
             return;
         }
+        if (Array.IndexOf(args, "--background") >= 0 || Array.IndexOf(args, "--pen-watch") >= 0)
+        {
+            PenWakeWatcher.Run();
+            return;
+        }
+        RunOverlay();
+    }
+
+    private static void RunOverlay()
+    {
+        using var showRequest = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PenAnnotationOverlay.Show");
+        using var instance = new Mutex(true, PenWakeWatcher.OverlayMutex, out bool firstInstance);
+        if (!firstInstance)
+        {
+            showRequest.Set();
+            return;
+        }
+        PenWakeWatcher.EnsureRunning();
 
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         using var host = new HwndSource(new HwndSourceParameters("PenAnnotationOverlay.Hotkey")
@@ -40,15 +55,40 @@ internal static class Program
             Visible = true
         };
 
+        using var penRequest = new EventWaitHandle(false, EventResetMode.AutoReset, PenWakeWatcher.OverlayPenRequest);
+        using var followPen = new EventWaitHandle(false, EventResetMode.ManualReset, PenWakeWatcher.OverlayFollowsPen);
+        using var drawingCapture = new EventWaitHandle(false, EventResetMode.ManualReset, PenWakeWatcher.OverlayDrawingCapture);
         var displays = new Dictionary<string, OverlayWindow>(StringComparer.OrdinalIgnoreCase);
         OverlayWindow? overlay = null;
         Drawing.Rectangle activeBounds = default;
-        TabletMonitor? tabletMonitor = null;
         bool changingFrame = false;
+        bool enteringDrawing = false;
+        bool captureBlocked = false;
+        long penWakeAt = 0;
+        int pendingPenRequest = 0;
 
         void RefreshPenWake()
         {
-            if (!changingFrame) tabletMonitor?.SetPenWake(overlay?.IsVisible != true || !overlay.IsDrawingMode);
+            bool block = enteringDrawing || overlay?.IsDrawingMode == true;
+            if (block != captureBlocked)
+            {
+                captureBlocked = block;
+                penRequest.Reset();
+                if (block)
+                {
+                    followPen.Reset();
+                    drawingCapture.Set();
+                }
+                else
+                {
+                    drawingCapture.Reset();
+                    penWakeAt = Environment.TickCount64 + 650;
+                }
+                PenWakeWatcher.NotifyCaptureChanged(block);
+            }
+
+            if (!changingFrame && !captureBlocked) followPen.Set();
+            else followPen.Reset();
         }
 
         OverlayWindow CreateOverlay(Forms.Screen display)
@@ -75,7 +115,10 @@ internal static class Program
             displays.TryGetValue(display.DeviceName, out OverlayWindow? existing);
 
             changingFrame = true;
+            enteringDrawing = draw;
+            RefreshPenWake();
             OverlayWindow? previous = overlay;
+            OverlayWindow? next = null;
             Drawing.Rectangle previousBounds = activeBounds;
             bool wasVisible = previous?.IsVisible == true;
             bool wasDrawing = previous?.IsDrawingMode == true;
@@ -86,11 +129,12 @@ internal static class Program
                     !Confirm("이 모니터의 주석을 PNG로 저장하지 않았습니다. 새로 시작할까요?"))
                     return;
 
-                var window = !reset && existing is not null ? existing : created = CreateOverlay(display);
-                if (wasVisible && previous is not null && !ReferenceEquals(previous, window))
+                var window = next = !reset && existing is not null ? existing : created = CreateOverlay(display);
+                foreach (var other in displays.Values)
                 {
-                    if (wasDrawing) previous.SetDrawingMode(false);
-                    previous.Hide();
+                    if (ReferenceEquals(other, window) || !other.IsVisible) continue;
+                    if (other.IsDrawingMode) other.SetDrawingMode(false);
+                    other.Hide();
                 }
 
                 window.SetMonitorBounds(display.Bounds);
@@ -104,7 +148,8 @@ internal static class Program
             }
             catch (Exception exception)
             {
-                created?.Close();
+                if (created is not null) created.Close();
+                else if (next is { IsVisible: true } && !ReferenceEquals(next, previous)) next.Hide();
                 overlay = previous;
                 activeBounds = previousBounds;
                 if (wasVisible) previous?.ShowInMode(wasDrawing);
@@ -112,6 +157,7 @@ internal static class Program
             }
             finally
             {
+                enteringDrawing = false;
                 changingFrame = false;
                 RefreshPenWake();
             }
@@ -119,7 +165,7 @@ internal static class Program
 
         void ShowOverlay()
         {
-            if (overlay is { IsVisible: true, IsDrawingMode: true }) return;
+            if (captureBlocked || changingFrame || overlay?.IsDrawingMode == true) return;
             if (overlay?.IsVisible != true || !activeBounds.Contains(Forms.Cursor.Position))
                 OpenOnCursor(draw: false);
         }
@@ -129,7 +175,8 @@ internal static class Program
             if (changingFrame || overlay is null || overlay.IsSaving) return;
             overlay.SetDrawingMode(false);
             overlay.Hide();
-            tabletMonitor?.DelayPenWake();
+            PenWakeWatcher.DelayWake();
+            penWakeAt = Environment.TickCount64 + 650;
             RefreshPenWake();
         }
 
@@ -143,6 +190,8 @@ internal static class Program
                     !Confirm("저장하지 않은 모니터 주석이 있습니다. 종료할까요?"))
                     return;
 
+                followPen.Reset();
+                PenWakeWatcher.DelayWake();
                 app.Shutdown();
             }
             finally
@@ -199,7 +248,7 @@ internal static class Program
                 string executable = Environment.ProcessPath ?? "";
                 if (!string.Equals(Path.GetFileName(executable), "PenAnnotationOverlay.exe", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("시작 메뉴에서 펜 주석을 열고 다시 설정하세요.");
-                entries.SetValue(startupName, $"\"{executable}\" --background", RegistryValueKind.String);
+                entries.SetValue(startupName, $"\"{executable}\" --pen-watch", RegistryValueKind.String);
                 startOnLogin.Checked = true;
             }
             catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException or InvalidOperationException)
@@ -208,7 +257,7 @@ internal static class Program
             }
         };
         menu.Items.Add(startOnLogin);
-        menu.Items.Add("종료", null, (_, _) => Quit());
+        menu.Items.Add("종료 (펜 감지 계속)", null, (_, _) => Quit());
         tray.DoubleClick += (_, _) => QueueToggle(false);
         host.AddHook((IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
         {
@@ -227,13 +276,18 @@ internal static class Program
         {
             _ = app.Dispatcher.BeginInvoke(new Action(ShowOverlay));
         }, null, Timeout.Infinite, executeOnlyOnce: false);
-        using var deviceMonitor = new TabletMonitor(host, ShowOverlay,
-            () => overlay?.IsVisible != true || !activeBounds.Contains(Forms.Cursor.Position));
-        tabletMonitor = deviceMonitor;
+        var penWait = ThreadPool.RegisterWaitForSingleObject(penRequest, (_, _) =>
+        {
+            if (drawingCapture.WaitOne(0) || Interlocked.Exchange(ref pendingPenRequest, 1) != 0) return;
+            _ = app.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                Interlocked.Exchange(ref pendingPenRequest, 0);
+                if (!captureBlocked && Environment.TickCount64 >= penWakeAt) ShowOverlay();
+            }));
+        }, null, Timeout.Infinite, executeOnlyOnce: false);
         _ = app.Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (!background) ShowOverlay();
-            deviceMonitor.CheckAttached();
+            ShowOverlay();
             RefreshPenWake();
         }));
         try
@@ -242,7 +296,10 @@ internal static class Program
         }
         finally
         {
+            penWait.Unregister(null);
             showWait.Unregister(null);
+            drawingCapture.Reset();
+            PenWakeWatcher.NotifyCaptureChanged(waitForPause: false);
             if (toggleRegistered) Native.UnregisterHotKey(host.Handle, 1);
             tray.Visible = false;
         }

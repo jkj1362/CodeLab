@@ -84,18 +84,21 @@ internal sealed partial class OverlayWindow
             menu.Highlight(menu.Pick(point));
             return;
         }
+        // This stroke begins with a standard point. Keep device-specific properties
+        // such as tilt out of the collection while preserving position and pressure.
+        var inkPoint = new StylusPoint(sample.X, sample.Y, sample.PressureFactor);
         if (hold.Drag is null)
         {
             if ((point - hold.Origin).Length < 8) return;
             hold.Cancellation.Cancel();
             ClearHover();
-            hold.Drag = new Stroke(new StylusPointCollection { new StylusPoint(hold.Origin.X, hold.Origin.Y), sample },
+            hold.Drag = new Stroke(new StylusPointCollection { new StylusPoint(hold.Origin.X, hold.Origin.Y), inkPoint },
                 ink.DefaultDrawingAttributes.Clone());
             ink.Strokes.Add(hold.Drag);
         }
         else
         {
-            hold.Drag.StylusPoints.Add(sample);
+            hold.Drag.StylusPoints.Add(inkPoint);
         }
     }
 
