@@ -63,5 +63,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'pen-installer/PenAnnotationOverlay-Setup-x64.exe'
-          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with optional login startup, automatic pen tablet detection and a bundled offline Korean dictation model. Detecting a pen tablet opens Drawing Mode directly. Alt+Q switches back to the regular cursor."
+          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with optional login startup, automatic pen tablet detection and a bundled offline Korean dictation model. Detected tablets open the toolbar in regular cursor mode. Press Alt+Q to draw."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
