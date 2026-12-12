@@ -1,0 +1,139 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
+
+namespace PenAnnotationOverlay;
+
+internal sealed class TabletMonitor : IDisposable
+{
+    private const int DeviceChange = 0x0219;
+    private const int DeviceArrival = 0x8000;
+    private const int DeviceRemoval = 0x8004;
+    private const uint HidDevice = 2;
+    private const uint DeviceInfoCommand = 0x2000000B;
+
+    private readonly HwndSource host;
+    private readonly Action showOverlay;
+    private readonly nint notification;
+    private readonly DispatcherTimer settle;
+    private bool penWasPresent;
+
+    internal TabletMonitor(HwndSource host, Action showOverlay)
+    {
+        this.host = host;
+        this.showOverlay = showOverlay;
+        settle = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(600) };
+        settle.Tick += (_, _) =>
+        {
+            settle.Stop();
+            CheckAttached();
+        };
+        host.AddHook(OnDeviceChange);
+        var hid = new DeviceInterface
+        {
+            Size = Marshal.SizeOf<DeviceInterface>(),
+            Type = 5, // DBT_DEVTYP_DEVICEINTERFACE
+            ClassGuid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030")
+        };
+        notification = RegisterDeviceNotification(host.Handle, ref hid, 0);
+    }
+
+    internal void CheckAttached()
+    {
+        bool present = HasPenTablet();
+        bool appeared = present && !penWasPresent;
+        penWasPresent = present;
+        if (appeared) showOverlay();
+    }
+
+    private nint OnDeviceChange(nint window, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == DeviceChange && wParam.ToInt64() is DeviceArrival or DeviceRemoval)
+        {
+            settle.Stop();
+            settle.Start();
+        }
+        return 0;
+    }
+
+    private static bool HasPenTablet()
+    {
+        uint count = 0;
+        uint size = (uint)Marshal.SizeOf<RawDevice>();
+        if (GetRawInputDeviceList(null, ref count, size) != uint.MaxValue && count is > 0 and < 4096)
+        {
+            var devices = new RawDevice[count];
+            uint available = GetRawInputDeviceList(devices, ref count, size);
+            if (available <= devices.Length)
+            {
+                for (int i = 0; i < available; i++)
+                {
+                    if (devices[i].Type != HidDevice) continue;
+                    var info = new RawHidInfo { Size = 32 };
+                    uint bytes = info.Size;
+                    if (GetRawInputDeviceInfo(devices[i].Handle, DeviceInfoCommand, ref info, ref bytes) != uint.MaxValue &&
+                        info.UsagePage == 0x0D && info.Usage is 0x02 or 0x20) // HID Pen or Stylus
+                        return true;
+                }
+            }
+        }
+
+        try
+        {
+            foreach (TabletDevice tablet in Tablet.TabletDevices)
+            {
+                if (tablet.Type == TabletDeviceType.Stylus) return true;
+            }
+        }
+        catch (Exception e) when (e is InvalidOperationException or COMException)
+        {
+            // WPF's stylus services are unavailable in this session.
+        }
+        return false;
+    }
+
+    public void Dispose()
+    {
+        settle.Stop();
+        host.RemoveHook(OnDeviceChange);
+        if (notification != 0) _ = UnregisterDeviceNotification(notification);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DeviceInterface
+    {
+        internal int Size, Type, Reserved;
+        internal Guid ClassGuid;
+        internal ushort Name;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawDevice
+    {
+        internal nint Handle;
+        internal uint Type;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 32)]
+    private struct RawHidInfo
+    {
+        [FieldOffset(0)] internal uint Size;
+        [FieldOffset(20)] internal ushort UsagePage;
+        [FieldOffset(22)] internal ushort Usage;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "RegisterDeviceNotificationW")]
+    private static extern nint RegisterDeviceNotification(nint recipient, ref DeviceInterface filter, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterDeviceNotification(nint registration);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetRawInputDeviceList([Out] RawDevice[]? devices, ref uint count, uint elementSize);
+
+    [DllImport("user32.dll", EntryPoint = "GetRawInputDeviceInfoW")]
+    private static extern uint GetRawInputDeviceInfo(nint device, uint command, ref RawHidInfo info, ref uint size);
+}

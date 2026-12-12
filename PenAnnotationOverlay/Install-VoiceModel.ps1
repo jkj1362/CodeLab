@@ -1,6 +1,10 @@
+param(
+    [string]$Destination = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PenAnnotationOverlay/Models')
+)
+
 $ErrorActionPreference = 'Stop'
 
-$modelDirectory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PenAnnotationOverlay/Models'
+$modelDirectory = [IO.Path]::GetFullPath($Destination)
 $modelPath = Join-Path $modelDirectory 'ggml-base.bin'
 $modelHash = '60ED5BC3DD14EEA856493D334349B405782DDCAF0028D4B5DF4088345FBA2EFE'
 $modelUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-base.bin'

@@ -87,9 +87,16 @@ internal sealed class MicRecording
 
 internal static class LocalDictation
 {
-    internal static string ModelPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "PenAnnotationOverlay", "Models", "ggml-base.bin");
+    internal static string ModelPath
+    {
+        get
+        {
+            string bundled = Path.Combine(AppContext.BaseDirectory, "Models", "ggml-base.bin");
+            return File.Exists(bundled) ? bundled : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PenAnnotationOverlay", "Models", "ggml-base.bin");
+        }
+    }
 
     private static readonly SemaphoreSlim Inference = new(1);
     private static readonly Lazy<WhisperFactory> Factory = new(() => WhisperFactory.FromPath(ModelPath));

@@ -183,7 +183,12 @@ internal static class Program
         {
             _ = app.Dispatcher.BeginInvoke(new Action(ShowOverlay));
         }, null, Timeout.Infinite, executeOnlyOnce: false);
-        if (!background) _ = app.Dispatcher.BeginInvoke(new Action(ShowOverlay));
+        using var tabletMonitor = new TabletMonitor(host, ShowOverlay);
+        _ = app.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!background) ShowOverlay();
+            tabletMonitor.CheckAttached();
+        }));
         try
         {
             app.Run();
