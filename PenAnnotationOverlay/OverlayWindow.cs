@@ -57,7 +57,7 @@ internal sealed partial class OverlayWindow : Window
     internal bool IsSaving { get; private set; }
     internal bool IsDrawingMode { get; private set; }
     internal event EventHandler? NewFrameRequested;
-    internal event EventHandler? ExitRequested;
+    internal event EventHandler? HideRequested;
 
     internal OverlayWindow(Drawing.Rectangle monitor)
     {
@@ -237,14 +237,14 @@ internal sealed partial class OverlayWindow : Window
             () => NewFrameRequested?.Invoke(this, EventArgs.Empty)));
         tools.Children.Add(drawingTools);
 
-        var exit = MakeButton("×", Paint("#244158"), White, () => ExitRequested?.Invoke(this, EventArgs.Empty));
+        var exit = MakeButton("×", Paint("#244158"), White, () => HideRequested?.Invoke(this, EventArgs.Empty));
         exit.Width = 28;
         exit.Height = 28;
         exit.Padding = new Thickness(0);
         exit.FontSize = 18;
         exit.VerticalAlignment = VerticalAlignment.Center;
-        exit.ToolTip = "앱 끄기";
-        System.Windows.Automation.AutomationProperties.SetName(exit, "앱 끄기");
+        exit.ToolTip = "도구 막대 숨기기";
+        System.Windows.Automation.AutomationProperties.SetName(exit, "도구 막대 숨기기");
         tools.Children.Add(exit);
         return new Border
         {

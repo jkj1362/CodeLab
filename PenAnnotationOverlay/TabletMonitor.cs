@@ -19,6 +19,8 @@ internal sealed class TabletMonitor : IDisposable
     private readonly nint notification;
     private readonly DispatcherTimer settle;
     private bool penWasPresent;
+    private bool wakeRegistered;
+    private long rearmAt;
 
     internal TabletMonitor(HwndSource host, Action showOverlay)
     {
@@ -40,6 +42,22 @@ internal sealed class TabletMonitor : IDisposable
         notification = RegisterDeviceNotification(host.Handle, ref hid, 0);
     }
 
+    internal void SetPenWake(bool enabled)
+    {
+        if (wakeRegistered == enabled) return;
+        const uint sink = 0x00000100;
+        const uint remove = 0x00000001;
+        var devices = new RawRegistration[]
+        {
+            new() { UsagePage = 0x0D, Usage = 0x02, Flags = enabled ? sink : remove, Target = enabled ? host.Handle : 0 },
+            new() { UsagePage = 0x0D, Usage = 0x20, Flags = enabled ? sink : remove, Target = enabled ? host.Handle : 0 }
+        };
+        if (!RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RawRegistration>())) return;
+        wakeRegistered = enabled;
+        // Ignore the pen-up reports from tapping the toolbar's hide button.
+        if (enabled) rearmAt = Environment.TickCount64 + 600;
+    }
+
     internal void CheckAttached()
     {
         bool present = HasPenTablet();
@@ -50,12 +68,29 @@ internal sealed class TabletMonitor : IDisposable
 
     private nint OnDeviceChange(nint window, int message, nint wParam, nint lParam, ref bool handled)
     {
+        if (message == 0x00FF && wakeRegistered && Environment.TickCount64 >= rearmAt && IsPenReport(lParam))
+        {
+            showOverlay();
+            return 0;
+        }
         if (message == DeviceChange && wParam.ToInt64() is DeviceArrival or DeviceRemoval)
         {
             settle.Stop();
             settle.Start();
         }
         return 0;
+    }
+
+    private static bool IsPenReport(nint report)
+    {
+        const uint readHeader = 0x10000005;
+        uint bytes = (uint)Marshal.SizeOf<RawHeader>();
+        if (GetRawInputData(report, readHeader, out RawHeader header, ref bytes, bytes) == uint.MaxValue ||
+            header.Type != HidDevice || header.Device == 0) return false;
+        var info = new RawHidInfo { Size = 32 };
+        bytes = info.Size;
+        return GetRawInputDeviceInfo(header.Device, DeviceInfoCommand, ref info, ref bytes) != uint.MaxValue &&
+            info.UsagePage == 0x0D && info.Usage is 0x02 or 0x20;
     }
 
     private static bool HasPenTablet()
@@ -97,6 +132,7 @@ internal sealed class TabletMonitor : IDisposable
     public void Dispose()
     {
         settle.Stop();
+        SetPenWake(false);
         host.RemoveHook(OnDeviceChange);
         if (notification != 0) _ = UnregisterDeviceNotification(notification);
     }
@@ -108,6 +144,28 @@ internal sealed class TabletMonitor : IDisposable
         internal Guid ClassGuid;
         internal ushort Name;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawRegistration
+    {
+        internal ushort UsagePage, Usage;
+        internal uint Flags;
+        internal nint Target;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawHeader
+    {
+        internal uint Type, Size;
+        internal nint Device, WParam;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterRawInputDevices(RawRegistration[] devices, uint count, uint size);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetRawInputData(nint report, uint command, out RawHeader header, ref uint bytes, uint headerSize);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RawDevice

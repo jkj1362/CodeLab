@@ -39,6 +39,7 @@ internal static class Program
         };
 
         OverlayWindow? overlay = null;
+        TabletMonitor? tabletMonitor = null;
         bool changingFrame = false;
 
         void Toggle(bool newFrame, bool drawOnFirst = true)
@@ -46,7 +47,9 @@ internal static class Program
             if (changingFrame || overlay?.IsSaving == true) return;
             if (!newFrame && overlay is not null)
             {
-                overlay.SetDrawingMode(!overlay.IsDrawingMode);
+                if (overlay.IsVisible) overlay.SetDrawingMode(!overlay.IsDrawingMode);
+                else overlay.ShowInMode(drawOnFirst);
+                tabletMonitor?.SetPenWake(false);
                 return;
             }
 
@@ -66,13 +69,14 @@ internal static class Program
 
                 replacement = new OverlayWindow(monitor);
                 replacement.NewFrameRequested += (_, _) => QueueToggle(true);
-                replacement.ExitRequested += (_, _) => Quit();
+                replacement.HideRequested += (_, _) => HideOverlay();
                 replacement.Closed += (_, _) =>
                 {
                     if (ReferenceEquals(overlay, replacement)) overlay = null;
                 };
                 replacement.ShowInMode(useDrawing);
                 overlay = replacement;
+                tabletMonitor?.SetPenWake(false);
                 previous?.Close();
             }
             catch (Exception exception)
@@ -90,7 +94,15 @@ internal static class Program
         void ShowOverlay()
         {
             if (changingFrame || overlay?.IsSaving == true) return;
-            if (overlay is null) Toggle(false, drawOnFirst: false);
+            if (overlay?.IsVisible != true) Toggle(false, drawOnFirst: false);
+        }
+
+        void HideOverlay()
+        {
+            if (changingFrame || overlay is null || overlay.IsSaving) return;
+            overlay.SetDrawingMode(false);
+            overlay.Hide();
+            tabletMonitor?.SetPenWake(true);
         }
 
         void Quit()
@@ -122,6 +134,7 @@ internal static class Program
 
         void QueueToggle(bool newFrame) => app.Dispatcher.BeginInvoke(new Action(() => Toggle(newFrame)));
 
+        menu.Items.Add("도구 막대 표시", null, (_, _) => ShowOverlay());
         menu.Items.Add("드로우 모드 전환", null, (_, _) => QueueToggle(false));
         menu.Items.Add("드로우 모드 새로 시작", null, (_, _) => QueueToggle(true));
         const string startupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -183,11 +196,13 @@ internal static class Program
         {
             _ = app.Dispatcher.BeginInvoke(new Action(ShowOverlay));
         }, null, Timeout.Infinite, executeOnlyOnce: false);
-        using var tabletMonitor = new TabletMonitor(host, ShowOverlay);
+        using var deviceMonitor = new TabletMonitor(host, ShowOverlay);
+        tabletMonitor = deviceMonitor;
         _ = app.Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!background) ShowOverlay();
-            tabletMonitor.CheckAttached();
+            deviceMonitor.CheckAttached();
+            if (overlay?.IsVisible != true) deviceMonitor.SetPenWake(true);
         }));
         try
         {
