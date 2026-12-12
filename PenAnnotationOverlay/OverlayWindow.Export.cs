@@ -20,8 +20,7 @@ internal sealed partial class OverlayWindow
             if (copy)
             {
                 Clipboard.SetImage(image);
-                status.ToolTip = null;
-                status.Text = "이미지 복사 완료";
+                SetDrawingMode(false);
                 return;
             }
 
