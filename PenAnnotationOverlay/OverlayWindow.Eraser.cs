@@ -19,9 +19,9 @@ internal sealed partial class OverlayWindow
     };
     private readonly ToggleButton eraserButton = new()
     {
-        Content = "지우기 · D", Background = Paint("#244158"), Foreground = White,
-        BorderThickness = new Thickness(0), Margin = new Thickness(2),
-        Padding = new Thickness(12, 6, 12, 6), Cursor = Cursors.Hand
+        Background = Paint("#244158"), Foreground = White,
+        BorderThickness = new Thickness(0), Margin = new Thickness(2), MinHeight = 34,
+        Padding = new Thickness(8, 4, 8, 4), Cursor = Cursors.Hand
     };
     private readonly List<(Stroke Stroke, int Index, NumberTag? Tag)> erased = new();
     private InputDevice? eraseDevice;
@@ -38,7 +38,6 @@ internal sealed partial class OverlayWindow
             ApplyInkEditingMode();
             ink.UseCustomCursor = erasing;
             ink.Cursor = erasing ? Cursors.Cross : null;
-            eraserButton.Content = erasing ? "지우기 켜짐 · D" : "지우기 · D";
             eraserButton.Background = erasing ? Aqua : Paint("#244158");
             eraserButton.Foreground = erasing ? Navy : White;
             ink.Focus();

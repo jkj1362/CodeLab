@@ -89,5 +89,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'pen-installer/PenAnnotationOverlay-Setup-x64.exe'
-          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with a bundled offline Korean dictation model and optional login startup. After Ctrl+C or the Copy button successfully copies an image, the toolbar returns to regular cursor mode so you can paste into another app. Press Alt+Q on the same monitor to continue editing the existing annotations."
+          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with a bundled offline Korean dictation model and optional login startup. The annotation toolbar keeps all six controls in a more compact icon layout. Shortcut labels remain visible, and hovering over each icon shows its name."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

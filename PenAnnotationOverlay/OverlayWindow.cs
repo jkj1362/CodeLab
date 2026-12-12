@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Ink;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -214,42 +216,43 @@ internal sealed partial class OverlayWindow : Window
     private Border BuildToolbar()
     {
         var tools = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
-        Button MakeButton(string label, Brush background, Brush foreground, Action? action)
+        var toolBackground = Paint("#244158");
+
+        Button MakeButton(string name, string icon, string? shortcut, Action action, bool primary = false)
         {
             var button = new Button
             {
-                Content = label, Background = background, Foreground = foreground, IsEnabled = action is not null,
-                BorderThickness = new Thickness(0), Margin = new Thickness(2),
-                Padding = new Thickness(12, 6, 12, 6), Cursor = Cursors.Hand
+                Background = primary ? Aqua : toolBackground, Foreground = primary ? Navy : White,
+                BorderThickness = new Thickness(0), Margin = new Thickness(2), MinHeight = 34,
+                Padding = new Thickness(8, 4, 8, 4), Cursor = Cursors.Hand
             };
-            if (action is not null) button.Click += (_, _) => action();
+            SetToolContent(button, name, icon, shortcut);
+            button.Click += (_, _) => action();
             return button;
         }
 
         tools.Children.Add(modeLabel);
+        SetToolContent(eraserButton, "지우기", "M2,11 L10,3 Q11,2 12,3 L16,7 Q17,8 16,9 L10,15 H6 Z M6,7 L12,13 M10,15 H16", "D");
         eraserButton.Click += (_, _) => SetEraser(!erasing);
         drawingTools.Children.Add(eraserButton);
-        drawingTools.Children.Add(MakeButton("복사 · Ctrl+C", Paint("#244158"), White, () => _ = ExportAsync(copy: true)));
-        drawingTools.Children.Add(MakeButton("저장 · Ctrl+S", Aqua, Navy, () => _ = ExportAsync(copy: false)));
-        var record = MakeButton("녹음", Paint("#244158"), White, () =>
-        {
-            status.Text = "획이나 번호를 길게 누른 뒤 녹음 쪽으로 끌어 놓으세요";
-            status.ToolTip = null;
-        });
-        record.ToolTip = "획 또는 번호를 길게 눌러 노트 메뉴 열기";
+        drawingTools.Children.Add(MakeButton("복사", "M6,6 H15 V16 H6 Z M3,12 H2 V2 H12 V3", "Ctrl+C",
+            () => _ = ExportAsync(copy: true)));
+        drawingTools.Children.Add(MakeButton("저장", "M3,2 H13 L16,5 V16 H2 V2 Z M5,2 V7 H12 V2 M5,16 V11 H13 V16", "Ctrl+S",
+            () => _ = ExportAsync(copy: false), primary: true));
+        var record = MakeButton("녹음", "M9,2 C7.3,2 6,3.3 6,5 V8 C6,9.7 7.3,11 9,11 C10.7,11 12,9.7 12,8 V5 C12,3.3 10.7,2 9,2 Z M3.5,8 A5.5,5.5 0 0 0 14.5,8 M9,13.5 V16 M6,16 H12",
+            null, () =>
+            {
+                status.Text = "획이나 번호를 길게 누른 뒤 녹음 쪽으로 끌어 놓으세요";
+                status.ToolTip = null;
+            });
+        record.ToolTip = "녹음 · 획 또는 번호를 길게 눌러 노트 메뉴 열기";
         drawingTools.Children.Add(record);
-        drawingTools.Children.Add(MakeButton("새로 시작 · R", Paint("#244158"), White,
+        drawingTools.Children.Add(MakeButton("새로 시작", "M14,5 A6,6 0 1 0 15,11 M14,2 V6 H10", "R",
             () => NewFrameRequested?.Invoke(this, EventArgs.Empty)));
         tools.Children.Add(drawingTools);
 
-        var exit = MakeButton("×", Paint("#244158"), White, () => HideRequested?.Invoke(this, EventArgs.Empty));
-        exit.Width = 28;
-        exit.Height = 28;
-        exit.Padding = new Thickness(0);
-        exit.FontSize = 18;
-        exit.VerticalAlignment = VerticalAlignment.Center;
-        exit.ToolTip = "도구 막대 숨기기";
-        System.Windows.Automation.AutomationProperties.SetName(exit, "도구 막대 숨기기");
+        var exit = MakeButton("도구 막대 숨기기", "M5,5 L13,13 M13,5 L5,13", null,
+            () => HideRequested?.Invoke(this, EventArgs.Empty));
         tools.Children.Add(exit);
         return new Border
         {
@@ -257,6 +260,35 @@ internal sealed partial class OverlayWindow : Window
             CornerRadius = new CornerRadius(12), Padding = new Thickness(8), Margin = new Thickness(12),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top
         };
+    }
+
+    private static void SetToolContent(ButtonBase button, string name, string geometry, string? shortcut)
+    {
+        var glyph = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse(geometry), StrokeThickness = 1.5,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round
+        };
+        glyph.SetBinding(System.Windows.Shapes.Shape.StrokeProperty,
+            new Binding(nameof(Control.Foreground)) { Source = button });
+        var icon = new Canvas { Width = 18, Height = 18, VerticalAlignment = VerticalAlignment.Center };
+        icon.Children.Add(glyph);
+        var content = new StackPanel { Orientation = Orientation.Horizontal, IsHitTestVisible = false };
+        content.Children.Add(icon);
+        if (shortcut is not null)
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = shortcut, FontSize = 11, Margin = new Thickness(5, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            AutomationProperties.SetAcceleratorKey(button, shortcut);
+        }
+
+        button.Content = content;
+        button.ToolTip = shortcut is null ? name : $"{name} ({shortcut})";
+        AutomationProperties.SetName(button, name);
     }
 
     private Border BuildStatus()
