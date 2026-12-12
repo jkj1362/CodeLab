@@ -93,6 +93,13 @@ internal static class Program
             if (overlay is null) Toggle(false, drawOnFirst: false);
         }
 
+        void ShowDetectedTablet()
+        {
+            if (changingFrame || overlay?.IsSaving == true) return;
+            if (overlay is null) Toggle(false);
+            else if (!overlay.IsDrawingMode) overlay.SetDrawingMode(true);
+        }
+
         void Quit()
         {
             if (changingFrame || overlay?.IsSaving == true) return;
@@ -183,7 +190,7 @@ internal static class Program
         {
             _ = app.Dispatcher.BeginInvoke(new Action(ShowOverlay));
         }, null, Timeout.Infinite, executeOnlyOnce: false);
-        using var tabletMonitor = new TabletMonitor(host, ShowOverlay);
+        using var tabletMonitor = new TabletMonitor(host, ShowDetectedTablet);
         _ = app.Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!background) ShowOverlay();
