@@ -47,7 +47,7 @@ internal sealed partial class OverlayWindow : Window
     };
     private readonly Stack<(Action Revert, long Before)> history = new();
     private readonly Dictionary<Stroke, NumberTag> tags = new();
-    private readonly Drawing.Rectangle bounds;
+    private Drawing.Rectangle bounds;
     private Stroke? hovered;
     private bool drawing;
     private Point hoverPoint;
@@ -58,6 +58,7 @@ internal sealed partial class OverlayWindow : Window
     internal bool IsDrawingMode { get; private set; }
     internal event EventHandler? NewFrameRequested;
     internal event EventHandler? HideRequested;
+    internal event EventHandler? DrawingModeChanged;
 
     internal OverlayWindow(Drawing.Rectangle monitor)
     {
@@ -139,6 +140,8 @@ internal sealed partial class OverlayWindow : Window
         SetDrawingMode(false);
     }
 
+    internal void SetMonitorBounds(Drawing.Rectangle monitor) => bounds = monitor;
+
     internal void ShowInMode(bool useDrawing)
     {
         Show();
@@ -158,6 +161,7 @@ internal sealed partial class OverlayWindow : Window
             if (current != handle) previousForeground = current;
         }
 
+        bool modeChanged = IsDrawingMode != useDrawing;
         IsDrawingMode = useDrawing;
         drawing = false;
         ClearHover();
@@ -186,6 +190,7 @@ internal sealed partial class OverlayWindow : Window
         {
             Native.RestoreForeground(previousForeground);
         }
+        if (modeChanged) DrawingModeChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void PlaceCompact(Size desired, DpiScale dpi) =>

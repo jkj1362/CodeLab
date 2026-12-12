@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.IO;
 using Microsoft.Win32;
 using System.Threading;
@@ -38,63 +40,88 @@ internal static class Program
             Visible = true
         };
 
+        var displays = new Dictionary<string, OverlayWindow>(StringComparer.OrdinalIgnoreCase);
         OverlayWindow? overlay = null;
+        Drawing.Rectangle activeBounds = default;
         TabletMonitor? tabletMonitor = null;
         bool changingFrame = false;
 
-        void Toggle(bool newFrame, bool drawOnFirst = true)
+        void RefreshPenWake()
+        {
+            if (!changingFrame) tabletMonitor?.SetPenWake(overlay?.IsVisible != true || !overlay.IsDrawingMode);
+        }
+
+        OverlayWindow CreateOverlay(Forms.Screen display)
+        {
+            var window = new OverlayWindow(display.Bounds);
+            window.NewFrameRequested += (_, _) => QueueToggle(true);
+            window.HideRequested += (_, _) => HideOverlay();
+            window.DrawingModeChanged += (_, _) => RefreshPenWake();
+            window.Closed += (_, _) =>
+            {
+                if (displays.TryGetValue(display.DeviceName, out var saved) && ReferenceEquals(saved, window))
+                    displays.Remove(display.DeviceName);
+                if (!ReferenceEquals(overlay, window)) return;
+                overlay = null;
+                RefreshPenWake();
+            };
+            return window;
+        }
+
+        void OpenOnCursor(bool draw, bool reset = false)
         {
             if (changingFrame || overlay?.IsSaving == true) return;
-            if (!newFrame && overlay is not null)
-            {
-                if (overlay.IsVisible) overlay.SetDrawingMode(!overlay.IsDrawingMode);
-                else overlay.ShowInMode(drawOnFirst);
-                tabletMonitor?.SetPenWake(false);
-                return;
-            }
+            var display = Forms.Screen.FromPoint(Forms.Cursor.Position);
+            displays.TryGetValue(display.DeviceName, out OverlayWindow? existing);
 
-            var monitor = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
-            OverlayWindow? previous = overlay;
-            bool useDrawing = previous?.IsDrawingMode ?? drawOnFirst;
-            bool wasVisible = previous?.IsVisible == true;
-            OverlayWindow? replacement = null;
             changingFrame = true;
+            OverlayWindow? previous = overlay;
+            Drawing.Rectangle previousBounds = activeBounds;
+            bool wasVisible = previous?.IsVisible == true;
+            bool wasDrawing = previous?.IsDrawingMode == true;
+            OverlayWindow? created = null;
             try
             {
-                if (previous?.HasUnsavedChanges == true &&
-                    !Confirm("주석을 PNG로 저장하지 않았습니다. 새로 시작할까요?"))
+                if (reset && existing?.HasUnsavedChanges == true &&
+                    !Confirm("이 모니터의 주석을 PNG로 저장하지 않았습니다. 새로 시작할까요?"))
                     return;
 
-                previous?.Hide();
-
-                replacement = new OverlayWindow(monitor);
-                replacement.NewFrameRequested += (_, _) => QueueToggle(true);
-                replacement.HideRequested += (_, _) => HideOverlay();
-                replacement.Closed += (_, _) =>
+                var window = !reset && existing is not null ? existing : created = CreateOverlay(display);
+                if (wasVisible && previous is not null && !ReferenceEquals(previous, window))
                 {
-                    if (ReferenceEquals(overlay, replacement)) overlay = null;
-                };
-                replacement.ShowInMode(useDrawing);
-                overlay = replacement;
-                tabletMonitor?.SetPenWake(false);
-                previous?.Close();
+                    if (wasDrawing) previous.SetDrawingMode(false);
+                    previous.Hide();
+                }
+
+                window.SetMonitorBounds(display.Bounds);
+                if (window.IsVisible) window.SetDrawingMode(draw);
+                else window.ShowInMode(draw);
+
+                displays[display.DeviceName] = window;
+                overlay = window;
+                activeBounds = display.Bounds;
+                if (reset) existing?.Close();
             }
             catch (Exception exception)
             {
-                replacement?.Close();
+                created?.Close();
                 overlay = previous;
-                if (wasVisible) previous?.ShowInMode(useDrawing);
+                activeBounds = previousBounds;
+                if (wasVisible) previous?.ShowInMode(wasDrawing);
                 MessageBox.Show(exception.Message, "드로우 모드를 열 수 없습니다");
             }
             finally
             {
                 changingFrame = false;
+                RefreshPenWake();
             }
         }
+
         void ShowOverlay()
         {
-            if (changingFrame || overlay?.IsSaving == true) return;
-            if (overlay?.IsVisible != true) Toggle(false, drawOnFirst: false);
+            if (overlay is { IsVisible: true, IsDrawingMode: true }) return;
+            if (overlay?.IsVisible != true || !activeBounds.Contains(Forms.Cursor.Position))
+                OpenOnCursor(draw: false);
         }
 
         void HideOverlay()
@@ -102,7 +129,8 @@ internal static class Program
             if (changingFrame || overlay is null || overlay.IsSaving) return;
             overlay.SetDrawingMode(false);
             overlay.Hide();
-            tabletMonitor?.SetPenWake(true);
+            tabletMonitor?.DelayPenWake();
+            RefreshPenWake();
         }
 
         void Quit()
@@ -111,11 +139,10 @@ internal static class Program
             changingFrame = true;
             try
             {
-                if (overlay?.HasUnsavedChanges == true &&
-                    !Confirm("현재 화면의 주석을 저장하지 않았습니다. 종료할까요?"))
+                if (displays.Values.Any(window => window.HasUnsavedChanges) &&
+                    !Confirm("저장하지 않은 모니터 주석이 있습니다. 종료할까요?"))
                     return;
 
-                overlay?.Close();
                 app.Shutdown();
             }
             finally
@@ -132,7 +159,11 @@ internal static class Program
                 == MessageBoxResult.Yes;
         }
 
-        void QueueToggle(bool newFrame) => app.Dispatcher.BeginInvoke(new Action(() => Toggle(newFrame)));
+        void QueueToggle(bool newFrame) => app.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            bool drawing = overlay is { IsVisible: true, IsDrawingMode: true };
+            OpenOnCursor(draw: newFrame ? drawing || overlay is null : !drawing, reset: newFrame);
+        }));
 
         menu.Items.Add("도구 막대 표시", null, (_, _) => ShowOverlay());
         menu.Items.Add("드로우 모드 전환", null, (_, _) => QueueToggle(false));
@@ -196,13 +227,14 @@ internal static class Program
         {
             _ = app.Dispatcher.BeginInvoke(new Action(ShowOverlay));
         }, null, Timeout.Infinite, executeOnlyOnce: false);
-        using var deviceMonitor = new TabletMonitor(host, ShowOverlay);
+        using var deviceMonitor = new TabletMonitor(host, ShowOverlay,
+            () => overlay?.IsVisible != true || !activeBounds.Contains(Forms.Cursor.Position));
         tabletMonitor = deviceMonitor;
         _ = app.Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!background) ShowOverlay();
             deviceMonitor.CheckAttached();
-            if (overlay?.IsVisible != true) deviceMonitor.SetPenWake(true);
+            RefreshPenWake();
         }));
         try
         {

@@ -16,16 +16,18 @@ internal sealed class TabletMonitor : IDisposable
 
     private readonly HwndSource host;
     private readonly Action showOverlay;
+    private readonly Func<bool> shouldFollowPen;
     private readonly nint notification;
     private readonly DispatcherTimer settle;
     private bool penWasPresent;
     private bool wakeRegistered;
     private long rearmAt;
 
-    internal TabletMonitor(HwndSource host, Action showOverlay)
+    internal TabletMonitor(HwndSource host, Action showOverlay, Func<bool> shouldFollowPen)
     {
         this.host = host;
         this.showOverlay = showOverlay;
+        this.shouldFollowPen = shouldFollowPen;
         settle = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(600) };
         settle.Tick += (_, _) =>
         {
@@ -55,8 +57,10 @@ internal sealed class TabletMonitor : IDisposable
         if (!RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RawRegistration>())) return;
         wakeRegistered = enabled;
         // Ignore the pen-up reports from tapping the toolbar's hide button.
-        if (enabled) rearmAt = Environment.TickCount64 + 600;
+        if (enabled) DelayPenWake();
     }
+
+    internal void DelayPenWake() => rearmAt = Environment.TickCount64 + 600;
 
     internal void CheckAttached()
     {
@@ -68,7 +72,8 @@ internal sealed class TabletMonitor : IDisposable
 
     private nint OnDeviceChange(nint window, int message, nint wParam, nint lParam, ref bool handled)
     {
-        if (message == 0x00FF && wakeRegistered && Environment.TickCount64 >= rearmAt && IsPenReport(lParam))
+        if (message == 0x00FF && wakeRegistered && Environment.TickCount64 >= rearmAt &&
+            shouldFollowPen() && IsPenReport(lParam))
         {
             showOverlay();
             return 0;
