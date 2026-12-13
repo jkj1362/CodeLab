@@ -10,6 +10,9 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     private const int DeviceArrival = 0x8000;
     private const int DeviceRemoval = 0x8004;
     private const uint HidDevice = 2;
+    private const uint WacomVendor = 0x056A;
+    private const ushort WacomPage = 0xFF00;
+    private const ushort WacomPenUsage = 0x0A;
     private const uint DeviceInfoCommand = 0x2000000B;
 
     private const int StopMessage = 0x8001;
@@ -20,6 +23,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     private readonly Func<bool> shouldFollowPen;
     private readonly nint notification;
     private readonly Forms.Timer settle;
+    private readonly Forms.Timer wacomCursorSettle;
     private bool penWasPresent;
     private bool wakeRegistered;
     private long rearmAt;
@@ -39,6 +43,13 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
             settle.Stop();
             if (wakeRegistered) CheckAttached();
         };
+        // The driver's vendor report can arrive just before its cursor update.
+        wacomCursorSettle = new Forms.Timer { Interval = 24 };
+        wacomCursorSettle.Tick += (_, _) =>
+        {
+            wacomCursorSettle.Stop();
+            if (wakeRegistered && shouldFollowPen()) onPenInput();
+        };
         var hid = new DeviceInterface
         {
             Size = Marshal.SizeOf<DeviceInterface>(),
@@ -50,14 +61,19 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
 
     internal bool SetPenWake(bool enabled)
     {
-        if (!enabled) settle.Stop();
+        if (!enabled)
+        {
+            settle.Stop();
+            wacomCursorSettle.Stop();
+        }
         if (wakeRegistered == enabled) return true;
         const uint sink = 0x00000100;
         const uint remove = 0x00000001;
         var devices = new RawRegistration[]
         {
             new() { UsagePage = 0x0D, Usage = 0x02, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
-            new() { UsagePage = 0x0D, Usage = 0x20, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 }
+            new() { UsagePage = 0x0D, Usage = 0x20, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
+            new() { UsagePage = WacomPage, Usage = WacomPenUsage, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 }
         };
         if (!RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RawRegistration>())) return false;
         wakeRegistered = enabled;
@@ -92,10 +108,17 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
             syncCapture(this);
             return;
         }
-        if (message.Msg == 0x00FF && wakeRegistered && Environment.TickCount64 >= rearmAt &&
-            shouldFollowPen() && IsPenReport(message.LParam))
+        if (message.Msg == 0x00FF && wakeRegistered && Environment.TickCount64 >= rearmAt && shouldFollowPen())
         {
-            onPenInput();
+            switch (ReadPenSource(message.LParam))
+            {
+                case PenSource.Standard:
+                    onPenInput();
+                    break;
+                case PenSource.Wacom:
+                    wacomCursorSettle.Start();
+                    break;
+            }
         }
         if (wakeRegistered && message.Msg == DeviceChange && message.WParam.ToInt64() is DeviceArrival or DeviceRemoval)
         {
@@ -105,16 +128,32 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
         base.WndProc(ref message);
     }
 
-    private static bool IsPenReport(nint report)
+    private enum PenSource { None, Standard, Wacom }
+
+    private static PenSource ReadPenSource(nint report)
     {
         const uint readHeader = 0x10000005;
         uint bytes = (uint)Marshal.SizeOf<RawHeader>();
         if (GetRawInputData(report, readHeader, out RawHeader header, ref bytes, bytes) == uint.MaxValue ||
-            header.Type != HidDevice || header.Device == 0) return false;
+            header.Type != HidDevice || header.Device == 0) return PenSource.None;
+        return ReadDevicePenSource(header.Device);
+    }
+
+    private static PenSource ReadDevicePenSource(nint device)
+    {
         var info = new RawHidInfo { Size = 32 };
-        bytes = info.Size;
-        return GetRawInputDeviceInfo(header.Device, DeviceInfoCommand, ref info, ref bytes) != uint.MaxValue &&
-            info.UsagePage == 0x0D && info.Usage is 0x02 or 0x20;
+        uint bytes = info.Size;
+        if (GetRawInputDeviceInfo(device, DeviceInfoCommand, ref info, ref bytes) == uint.MaxValue)
+            return PenSource.None;
+
+        return ClassifyPenSource(info.Vendor, info.UsagePage, info.Usage);
+    }
+
+    private static PenSource ClassifyPenSource(uint vendor, ushort page, ushort usage)
+    {
+        if (page == 0x0D && usage is 0x02 or 0x20) return PenSource.Standard;
+        if (vendor == WacomVendor && page == WacomPage && usage == WacomPenUsage) return PenSource.Wacom;
+        return PenSource.None;
     }
 
     private static bool HasPenTablet()
@@ -130,11 +169,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
                 for (int i = 0; i < available; i++)
                 {
                     if (devices[i].Type != HidDevice) continue;
-                    var info = new RawHidInfo { Size = 32 };
-                    uint bytes = info.Size;
-                    if (GetRawInputDeviceInfo(devices[i].Handle, DeviceInfoCommand, ref info, ref bytes) != uint.MaxValue &&
-                        info.UsagePage == 0x0D && info.Usage is 0x02 or 0x20) // HID Pen or Stylus
-                        return true;
+                    if (ReadDevicePenSource(devices[i].Handle) != PenSource.None) return true;
                 }
             }
         }
@@ -146,6 +181,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     {
         SetPenWake(false);
         settle.Dispose();
+        wacomCursorSettle.Dispose();
         if (notification != 0) _ = UnregisterDeviceNotification(notification);
         DestroyHandle();
     }
@@ -195,6 +231,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     private struct RawHidInfo
     {
         [FieldOffset(0)] internal uint Size;
+        [FieldOffset(8)] internal uint Vendor;
         [FieldOffset(20)] internal ushort UsagePage;
         [FieldOffset(22)] internal ushort Usage;
     }
