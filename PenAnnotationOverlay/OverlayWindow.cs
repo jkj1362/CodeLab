@@ -55,7 +55,7 @@ internal sealed partial class OverlayWindow : Window
     private Point hoverPoint;
     private long savedRevision, revision, nextRevision;
 
-    internal bool HasUnsavedChanges => voiceRecording is not null || HasPendingNotes || revision != savedRevision;
+    internal bool HasUnsavedChanges => HasPendingNotes || revision != savedRevision;
     internal bool IsSaving { get; private set; }
     internal bool IsDrawingMode { get; private set; }
     internal event EventHandler? NewFrameRequested;
@@ -109,10 +109,13 @@ internal sealed partial class OverlayWindow : Window
             hoverTimer.Stop();
             UpdateHover(pendingHover);
         };
-        Closed += (_, _) => DiscardVoiceRecording();
         PreviewKeyDown += ProcessKey;
+        PreviewKeyUp += ProcessKeyUp;
+        ink.UseCustomCursor = true;
+        ink.Cursor = DrawCursor;
         Deactivated += (_, _) =>
         {
+            CancelEraserKey();
             FinishVoiceHold();
             FinishNoteDrag();
             FinishErase();
@@ -154,8 +157,9 @@ internal sealed partial class OverlayWindow : Window
     {
         FinishVoiceHold();
         FinishNoteDrag();
-        if (!useDrawing) StopVoiceRecording(focusNote: false);
+        CancelEraserKey();
         FinishErase();
+        ResetEraser();
         IntPtr handle = new WindowInteropHelper(this).Handle;
         if (useDrawing)
         {
@@ -234,19 +238,12 @@ internal sealed partial class OverlayWindow : Window
         tools.Children.Add(modeLabel);
         SetToolContent(eraserButton, "지우기", "M2,11 L10,3 Q11,2 12,3 L16,7 Q17,8 16,9 L10,15 H6 Z M6,7 L12,13 M10,15 H16", "D");
         eraserButton.Click += (_, _) => SetEraser(!erasing);
+        eraserButton.ToolTip = "지우기 (D) · 길게 누르면 모든 선 지우기";
         drawingTools.Children.Add(eraserButton);
         drawingTools.Children.Add(MakeButton("복사", "M6,6 H15 V16 H6 Z M3,12 H2 V2 H12 V3", "Ctrl+C",
             () => _ = ExportAsync(copy: true)));
         drawingTools.Children.Add(MakeButton("저장", "M3,2 H13 L16,5 V16 H2 V2 Z M5,2 V7 H12 V2 M5,16 V11 H13 V16", "Ctrl+S",
             () => _ = ExportAsync(copy: false), primary: true));
-        var record = MakeButton("녹음", "M9,2 C7.3,2 6,3.3 6,5 V8 C6,9.7 7.3,11 9,11 C10.7,11 12,9.7 12,8 V5 C12,3.3 10.7,2 9,2 Z M3.5,8 A5.5,5.5 0 0 0 14.5,8 M9,13.5 V16 M6,16 H12",
-            null, () =>
-            {
-                status.Text = "획이나 번호를 길게 누른 뒤 녹음 쪽으로 끌어 놓으세요";
-                status.ToolTip = null;
-            });
-        record.ToolTip = "녹음 · 획 또는 번호를 길게 눌러 노트 메뉴 열기";
-        drawingTools.Children.Add(record);
         drawingTools.Children.Add(MakeButton("새로 시작", "M14,5 A6,6 0 1 0 15,11 M14,2 V6 H10", "R",
             () => NewFrameRequested?.Invoke(this, EventArgs.Empty)));
         tools.Children.Add(drawingTools);
@@ -378,7 +375,7 @@ internal sealed partial class OverlayWindow : Window
         if (e.Key == Key.D && Keyboard.Modifiers == ModifierKeys.None)
         {
             e.Handled = true;
-            if (!e.IsRepeat) SetEraser(!erasing);
+            if (!e.IsRepeat) BeginEraserKey();
             return;
         }
         if (e.Key == Key.R && Keyboard.Modifiers == ModifierKeys.None)
@@ -391,8 +388,7 @@ internal sealed partial class OverlayWindow : Window
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
-            if (voiceRecording is not null) StopVoiceRecording();
-            else SetDrawingMode(false);
+            SetDrawingMode(false);
             return;
         }
         if ((e.Key is Key.S or Key.C) && Keyboard.Modifiers == ModifierKeys.Control)

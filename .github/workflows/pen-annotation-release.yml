@@ -27,18 +27,6 @@ jobs:
           $appDir = Join-Path $env:RUNNER_TEMP 'pen-app'
           dotnet publish PenAnnotationOverlay/PenAnnotationOverlay.csproj -c Release -r win-x64 --self-contained true -o $appDir -warnaserror
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./PenAnnotationOverlay/Install-VoiceModel.ps1 -Destination (Join-Path $appDir 'Models')
-          $licenses = Join-Path $appDir 'ThirdPartyLicenses'
-          New-Item -ItemType Directory -Path $licenses | Out-Null
-          $sources = @{
-            'OpenAI-Whisper.txt' = 'https://raw.githubusercontent.com/openai/whisper/main/LICENSE'
-            'Whisper.cpp.txt' = 'https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/LICENSE'
-            'Whisper.net.txt' = 'https://raw.githubusercontent.com/sandrohanea/whisper.net/main/LICENSE'
-            'NAudio.txt' = 'https://raw.githubusercontent.com/naudio/NAudio/v2.2.1/license.txt'
-          }
-          foreach ($name in $sources.Keys) {
-            Invoke-WebRequest -Uri $sources[$name] -OutFile (Join-Path $licenses $name) -ErrorAction Stop
-          }
       - name: Package the installer
         run: |
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
@@ -55,7 +43,6 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
           $app = Join-Path $env:LOCALAPPDATA 'Programs/PenAnnotationOverlay'
           if (-not (Test-Path -LiteralPath (Join-Path $app 'PenAnnotationOverlay.exe'))) { throw 'Installed app missing.' }
-          if ((Get-Item -LiteralPath (Join-Path $app 'Models/ggml-base.bin')).Length -ne 147951465) { throw 'Installed model missing.' }
           $startup = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'PenAnnotationOverlay'
           if ($startup -ne ('"' + (Join-Path $app 'PenAnnotationOverlay.exe') + '" --pen-watch')) { throw 'Unexpected startup command.' }
       - name: Verify reinstall while the watcher is running
@@ -89,5 +76,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'pen-installer/PenAnnotationOverlay-Setup-x64.exe'
-          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with a bundled offline Korean dictation model and optional login startup. Adds automatic detection for Wacom driver pen input. In cursor mode, the toolbar follows the monitor selected by the pen cursor. While drawing, automatic pen detection pauses."
+          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with optional login startup. Adds automatic detection for Wacom driver pen input. In cursor mode, the toolbar follows the monitor selected by the pen cursor. While drawing, automatic pen detection pauses."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

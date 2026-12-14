@@ -132,26 +132,20 @@ internal sealed partial class OverlayWindow
         Point anchor = tags.TryGetValue(hold.Target, out NumberTag? tag) ? tag.Anchor : hold.Origin;
         switch (menu.Pick(point))
         {
-            case NoteChoice.Text:
+            case NoteChoice.Comment:
                 EditVoiceNote(OpenVoiceNote(hold.Target, anchor));
-                break;
-            case NoteChoice.Record:
-                StartVoiceRecording(hold.Target, anchor, hold.Origin);
                 break;
         }
     }
 
-    private enum NoteChoice { None, Text, Record }
+    private enum NoteChoice { None, Comment }
 
     private sealed class VoiceMenu
     {
         private const int Width = 116;
         private const int RowHeight = 36;
-        private const int Gap = 4;
-        private readonly Border text = MakeRow("직접 쓰기");
-        private readonly Border record = MakeRow("녹음");
-        private readonly Rect textHit;
-        private readonly Rect recordHit;
+        private readonly Border comment = MakeRow("코멘트");
+        private readonly Rect commentHit;
         private NoteChoice highlighted;
 
         internal StackPanel Panel { get; } = new() { Width = Width, IsHitTestVisible = false };
@@ -162,28 +156,21 @@ internal sealed partial class OverlayWindow
             double preferredX = origin.X + 18 + Width <= available.Width - pad
                 ? origin.X + 18 : origin.X - Width - 18;
             double x = Math.Clamp(preferredX, pad, Math.Max(pad, available.Width - Width - pad));
-            double y = Math.Clamp(origin.Y - RowHeight, pad, Math.Max(pad, available.Height - 2 * RowHeight - Gap - pad));
+            double y = Math.Clamp(origin.Y - RowHeight, pad, Math.Max(pad, available.Height - RowHeight - pad));
             Canvas.SetLeft(Panel, x);
             Canvas.SetTop(Panel, y);
-            record.Margin = new Thickness(0, Gap, 0, 0);
-            Panel.Children.Add(text);
-            Panel.Children.Add(record);
-            textHit = new Rect(x, y, Width, RowHeight);
-            recordHit = new Rect(x, y + RowHeight + Gap, Width, RowHeight);
+            Panel.Children.Add(comment);
+            commentHit = new Rect(x, y, Width, RowHeight);
         }
 
-        internal NoteChoice Pick(Point point)
-        {
-            if (textHit.Contains(point)) return NoteChoice.Text;
-            return recordHit.Contains(point) ? NoteChoice.Record : NoteChoice.None;
-        }
+        internal NoteChoice Pick(Point point) =>
+            commentHit.Contains(point) ? NoteChoice.Comment : NoteChoice.None;
 
         internal void Highlight(NoteChoice choice)
         {
             if (highlighted == choice) return;
             highlighted = choice;
-            SetActive(text, choice == NoteChoice.Text);
-            SetActive(record, choice == NoteChoice.Record);
+            SetActive(comment, choice == NoteChoice.Comment);
         }
 
         private static Border MakeRow(string label) => new()

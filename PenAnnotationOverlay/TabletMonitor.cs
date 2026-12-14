@@ -71,6 +71,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
         const uint remove = 0x00000001;
         var devices = new RawRegistration[]
         {
+            new() { UsagePage = 0x0D, Usage = 0x01, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
             new() { UsagePage = 0x0D, Usage = 0x02, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
             new() { UsagePage = 0x0D, Usage = 0x20, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
             new() { UsagePage = WacomPage, Usage = WacomPenUsage, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 }
@@ -151,7 +152,8 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
 
     private static PenSource ClassifyPenSource(uint vendor, ushort page, ushort usage)
     {
-        if (page == 0x0D && usage is 0x02 or 0x20) return PenSource.Standard;
+        // 0x01 is the generic digitizer collection some tablet drivers (XP-Pen) expose in Windows Ink mode.
+        if (page == 0x0D && usage is 0x01 or 0x02 or 0x20) return PenSource.Standard;
         if (vendor == WacomVendor && page == WacomPage && usage == WacomPenUsage) return PenSource.Wacom;
         return PenSource.None;
     }

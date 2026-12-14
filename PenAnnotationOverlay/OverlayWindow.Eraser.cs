@@ -36,13 +36,26 @@ internal sealed partial class OverlayWindow
         {
             erasing = enabled;
             ApplyInkEditingMode();
-            ink.UseCustomCursor = erasing;
-            ink.Cursor = erasing ? Cursors.Cross : null;
+            ink.UseCustomCursor = true;
+            ink.Cursor = erasing ? Cursors.Cross : DrawCursor;
             eraserButton.Background = erasing ? Aqua : Paint("#244158");
             eraserButton.Foreground = erasing ? Navy : White;
             ink.Focus();
         }
         eraserButton.IsChecked = erasing;
+    }
+
+    // Back to the pen. Unlike SetEraser this does not wait for input to settle: it runs on every
+    // mode switch, so drawing mode always opens (and closes) with the pen selected.
+    private void ResetEraser()
+    {
+        erasing = false;
+        ApplyInkEditingMode();
+        ink.UseCustomCursor = true;
+        ink.Cursor = DrawCursor;
+        eraserButton.Background = Paint("#244158");
+        eraserButton.Foreground = White;
+        eraserButton.IsChecked = false;
     }
 
     private void WirePointerInput()
