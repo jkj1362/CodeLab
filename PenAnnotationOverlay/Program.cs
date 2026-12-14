@@ -319,7 +319,7 @@ internal static class Program
                 ScreenBadge.HideAll();
             }
             string? pinned = PinnedDisplayName();
-            var follow = new Forms.ToolStripMenuItem("커서가 있는 화면을 따라가기") { Checked = pinned is null };
+            var follow = new Forms.ToolStripMenuItem("펜 모니터를 따라가기") { Checked = pinned is null };
             follow.Click += (_, _) => PinDisplay(null);
             displayMenu.DropDownItems.Add(follow);
             foreach (var screen in Forms.Screen.AllScreens.OrderBy(ScreenBadge.NumberOf))
