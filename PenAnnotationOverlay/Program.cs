@@ -57,6 +57,7 @@ internal static class Program
 
         using var penRequest = new EventWaitHandle(false, EventResetMode.AutoReset, PenWakeWatcher.OverlayPenRequest);
         using var followPen = new EventWaitHandle(false, EventResetMode.ManualReset, PenWakeWatcher.OverlayFollowsPen);
+        using var penMoved = new EventWaitHandle(false, EventResetMode.AutoReset, PenWakeWatcher.OverlayPenMoved);
         using var drawingCapture = new EventWaitHandle(false, EventResetMode.ManualReset, PenWakeWatcher.OverlayDrawingCapture);
         var displays = new Dictionary<string, OverlayWindow>(StringComparer.OrdinalIgnoreCase);
         OverlayWindow? overlay = null;
@@ -159,6 +160,8 @@ internal static class Program
             {
                 using RegistryKey key = Registry.CurrentUser.CreateSubKey(settingsKey);
                 key.SetValue("PenDisplay", name, RegistryValueKind.String);
+                // When and where it happened, to explain a pen display that looks wrong.
+                key.SetValue("PenDisplayLast", $"{DateTime.Now:HH:mm:ss} {name} cursor={Forms.Cursor.Position}", RegistryValueKind.String);
             }
             catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
             {
@@ -174,7 +177,7 @@ internal static class Program
         // as mapped to, then the cursor's display. The toolbar pin only places the toolbar.
         Forms.Screen PickDisplay(bool draw)
         {
-            if (!draw) return FindDisplay(PinnedDisplayName()) ?? Forms.Screen.FromPoint(Forms.Cursor.Position);
+            if (!draw) return FindDisplay(PinnedDisplayName()) ?? FindDisplay(penDisplayName) ?? FindDisplay(SavedPenDisplay()) ?? Forms.Screen.FromPoint(Forms.Cursor.Position);
             return FindDisplay(penDisplayName) ?? FindDisplay(SavedPenDisplay()) ??
                 FindDisplay(PenDisplay.MappedScreens().FirstOrDefault()?.DeviceName) ??
                 Forms.Screen.FromPoint(Forms.Cursor.Position);
@@ -400,7 +403,8 @@ internal static class Program
             _ = app.Dispatcher.BeginInvoke(new Action(() =>
             {
                 Interlocked.Exchange(ref pendingPenRequest, 0);
-                if (!captureBlocked) RememberPenDisplay(Forms.Screen.FromPoint(Forms.Cursor.Position).DeviceName);
+                // Only a cursor the pen itself moved says where the pen is; a parked mouse does not.
+                if (penMoved.WaitOne(0) && !captureBlocked) RememberPenDisplay(Forms.Screen.FromPoint(Forms.Cursor.Position).DeviceName);
                 if (!captureBlocked && Environment.TickCount64 >= penWakeAt) ShowOverlay();
             }));
         }, null, Timeout.Infinite, executeOnlyOnce: false);

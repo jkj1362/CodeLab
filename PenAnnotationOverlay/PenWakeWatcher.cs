@@ -11,6 +11,7 @@ internal static class PenWakeWatcher
     internal const string OverlayMutex = @"Local\PenAnnotationOverlay";
     internal const string OverlayPenRequest = @"Local\PenAnnotationOverlay.PenInput";
     internal const string OverlayFollowsPen = @"Local\PenAnnotationOverlay.PenFollow";
+    internal const string OverlayPenMoved = @"Local\PenAnnotationOverlay.PenMoved";
     internal const string OverlayDrawingCapture = @"Local\PenAnnotationOverlay.DrawingCapture";
     private const string CaptureChanged = @"Local\PenAnnotationOverlay.PenWatch.CaptureChanged";
     private const string CapturePaused = @"Local\PenAnnotationOverlay.PenWatch.CapturePaused";
@@ -67,11 +68,12 @@ internal static class PenWakeWatcher
             int sessionId = watcherProcess.SessionId;
             var lastCursor = Forms.Cursor.Position;
             using var monitor = new TabletMonitor(
-                () => Wake(fromPenInput: true),
-                () => Wake(fromPenInput: false),
+                requireMove => Wake(requireMove),
+                () => Wake(false),
                 () => Environment.TickCount64 >= nextProbe,
-                SyncCapture);
-            void Wake(bool fromPenInput)
+                SyncCapture,
+                () => lastCursor = Forms.Cursor.Position);
+            void Wake(bool requireMove)
             {
                 if (IsDrawingCaptureActive()) return;
                 long now = Environment.TickCount64;
@@ -86,7 +88,8 @@ internal static class PenWakeWatcher
                     return;
                 }
 
-                if (fromPenInput && !moved) return;
+                if (requireMove && !moved) return;
+                if (moved) Signal(OverlayPenMoved);
 
                 if (EventWaitHandle.TryOpenExisting(OverlayFollowsPen, out var follow))
                 {

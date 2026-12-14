@@ -18,7 +18,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     private const int StopMessage = 0x8001;
     private const int SyncCaptureMessage = 0x8002;
     private readonly Action<TabletMonitor> syncCapture;
-    private readonly Action onPenInput;
+    private readonly Action<bool> onPenInput;
     private readonly Action onArrival;
     private readonly Func<bool> shouldFollowPen;
     private readonly nint notification;
@@ -27,11 +27,27 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     private bool penWasPresent;
     private bool wakeRegistered;
     private long rearmAt;
+    private long lastMouseAt;
+    // Pen reports keep arriving while the pen hovers in range. If the mouse moved the cursor at the
+    // same time, the cursor position says nothing about where the pen is.
+    private const int MouseQuietMilliseconds = 400;
+    // Shortly after the mouse stops, tell the watcher to take the cursor position as already seen,
+    // so the mouse's own movement is not mistaken for pen movement by the next pen report.
+    private const int MouseSettleMilliseconds = 350;
+    private readonly Action onMouseSettled;
+    private readonly Forms.Timer mouseSettle;
 
     internal bool IsListening => wakeRegistered;
 
-    internal TabletMonitor(Action onPenInput, Action onArrival, Func<bool> shouldFollowPen, Action<TabletMonitor> syncCapture)
+    internal TabletMonitor(Action<bool> onPenInput, Action onArrival, Func<bool> shouldFollowPen, Action<TabletMonitor> syncCapture, Action onMouseSettled)
     {
+        this.onMouseSettled = onMouseSettled;
+        mouseSettle = new Forms.Timer { Interval = MouseSettleMilliseconds };
+        mouseSettle.Tick += (_, _) =>
+        {
+            mouseSettle.Stop();
+            this.onMouseSettled();
+        };
         this.onPenInput = onPenInput;
         this.onArrival = onArrival;
         this.shouldFollowPen = shouldFollowPen;
@@ -48,7 +64,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
         wacomCursorSettle.Tick += (_, _) =>
         {
             wacomCursorSettle.Stop();
-            if (wakeRegistered && shouldFollowPen()) onPenInput();
+            if (wakeRegistered && shouldFollowPen()) onPenInput(true);
         };
         var hid = new DeviceInterface
         {
@@ -74,7 +90,8 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
             new() { UsagePage = 0x0D, Usage = 0x01, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
             new() { UsagePage = 0x0D, Usage = 0x02, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
             new() { UsagePage = 0x0D, Usage = 0x20, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
-            new() { UsagePage = WacomPage, Usage = WacomPenUsage, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 }
+            new() { UsagePage = WacomPage, Usage = WacomPenUsage, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 },
+            new() { UsagePage = 0x01, Usage = 0x02, Flags = enabled ? sink : remove, Target = enabled ? Handle : 0 }
         };
         if (!RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RawRegistration>())) return false;
         wakeRegistered = enabled;
@@ -109,12 +126,19 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
             syncCapture(this);
             return;
         }
-        if (message.Msg == 0x00FF && wakeRegistered && Environment.TickCount64 >= rearmAt && shouldFollowPen())
+        if (message.Msg == 0x00FF && wakeRegistered && IsMouseReport(message.LParam))
+        {
+            lastMouseAt = Environment.TickCount64;
+            mouseSettle.Stop();
+            mouseSettle.Start();
+        }
+        else if (message.Msg == 0x00FF && wakeRegistered && Environment.TickCount64 >= rearmAt && shouldFollowPen())
         {
             switch (ReadPenSource(message.LParam))
             {
                 case PenSource.Standard:
-                    onPenInput();
+                    // Drivers that inject mouse events for their pen (Wacom) are handled below, not here.
+                    if (Environment.TickCount64 - lastMouseAt > MouseQuietMilliseconds) onPenInput(false);
                     break;
                 case PenSource.Wacom:
                     wacomCursorSettle.Start();
@@ -130,6 +154,13 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     }
 
     private enum PenSource { None, Standard, Wacom }
+
+    private static bool IsMouseReport(nint report)
+    {
+        const uint readHeader = 0x10000005;
+        uint bytes = (uint)Marshal.SizeOf<RawHeader>();
+        return GetRawInputData(report, readHeader, out RawHeader header, ref bytes, bytes) != uint.MaxValue && header.Type == 0;
+    }
 
     private static PenSource ReadPenSource(nint report)
     {
@@ -183,6 +214,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     {
         SetPenWake(false);
         settle.Dispose();
+        mouseSettle.Dispose();
         wacomCursorSettle.Dispose();
         if (notification != 0) _ = UnregisterDeviceNotification(notification);
         DestroyHandle();
