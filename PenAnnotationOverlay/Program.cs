@@ -66,6 +66,9 @@ internal static class Program
         bool captureBlocked = false;
         long penWakeAt = 0;
         int pendingPenRequest = 0;
+        // Display the pen was last seen on. The drawing surface opens there so it matches the
+        // tablet's mapping even when the mouse cursor is parked on another display.
+        string? penDisplayName = null;
 
         void RefreshPenWake()
         {
@@ -96,7 +99,18 @@ internal static class Program
             var window = new OverlayWindow(display.Bounds);
             window.NewFrameRequested += (_, _) => QueueToggle(true);
             window.HideRequested += (_, _) => HideOverlay();
-            window.DrawingModeChanged += (_, _) => RefreshPenWake();
+            window.DrawingModeChanged += (_, _) =>
+            {
+                RefreshPenWake();
+                // Leaving draw mode (Esc, Alt+Q) on a display other than the pinned one:
+                // hand the toolbar over to the pinned display once the change has settled.
+                _ = app.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (overlay is { IsVisible: true, IsDrawingMode: false } &&
+                        PickDisplay(draw: false).Bounds != activeBounds)
+                        OpenOnCursor(draw: false);
+                }));
+            };
             window.Closed += (_, _) =>
             {
                 if (displays.TryGetValue(display.DeviceName, out var saved) && ReferenceEquals(saved, window))
@@ -108,10 +122,68 @@ internal static class Program
             return window;
         }
 
+        const string settingsKey = @"Software\PenAnnotationOverlay";
+        string? PinnedDisplayName()
+        {
+            try
+            {
+                using RegistryKey? key = Registry.CurrentUser.OpenSubKey(settingsKey);
+                return key?.GetValue("Display") as string is { Length: > 0 } name ? name : null;
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            {
+                return null;
+            }
+        }
+
+        string? SavedPenDisplay()
+        {
+            try
+            {
+                using RegistryKey? key = Registry.CurrentUser.OpenSubKey(settingsKey);
+                return key?.GetValue("PenDisplay") as string is { Length: > 0 } name ? name : null;
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            {
+                return null;
+            }
+        }
+
+        // Remember where the pen really is, also for the next run: the driver's own mapping is
+        // not always visible to Windows, so what the pen did is the most reliable answer.
+        void RememberPenDisplay(string name)
+        {
+            if (string.Equals(penDisplayName, name, StringComparison.OrdinalIgnoreCase)) return;
+            penDisplayName = name;
+            try
+            {
+                using RegistryKey key = Registry.CurrentUser.CreateSubKey(settingsKey);
+                key.SetValue("PenDisplay", name, RegistryValueKind.String);
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            {
+                // Not persisted; the in-memory value still applies for this run.
+            }
+        }
+
+        static Forms.Screen? FindDisplay(string? name) => name is null ? null :
+            Forms.Screen.AllScreens.FirstOrDefault(s => string.Equals(s.DeviceName, name, StringComparison.OrdinalIgnoreCase));
+
+        // The drawing surface must sit where the pen can reach, or it is useless. In order: where the
+        // pen was last seen (this run, else the previous run), the display Windows reports the tablet
+        // as mapped to, then the cursor's display. The toolbar pin only places the toolbar.
+        Forms.Screen PickDisplay(bool draw)
+        {
+            if (!draw) return FindDisplay(PinnedDisplayName()) ?? Forms.Screen.FromPoint(Forms.Cursor.Position);
+            return FindDisplay(penDisplayName) ?? FindDisplay(SavedPenDisplay()) ??
+                FindDisplay(PenDisplay.MappedScreens().FirstOrDefault()?.DeviceName) ??
+                Forms.Screen.FromPoint(Forms.Cursor.Position);
+        }
+
         void OpenOnCursor(bool draw, bool reset = false)
         {
             if (changingFrame || overlay?.IsSaving == true) return;
-            var display = Forms.Screen.FromPoint(Forms.Cursor.Position);
+            var display = PickDisplay(draw);
             displays.TryGetValue(display.DeviceName, out OverlayWindow? existing);
 
             changingFrame = true;
@@ -166,7 +238,7 @@ internal static class Program
         void ShowOverlay()
         {
             if (captureBlocked || changingFrame || overlay?.IsDrawingMode == true) return;
-            if (overlay?.IsVisible != true || !activeBounds.Contains(Forms.Cursor.Position))
+            if (overlay?.IsVisible != true || PickDisplay(draw: false).Bounds != activeBounds)
                 OpenOnCursor(draw: false);
         }
 
@@ -217,6 +289,52 @@ internal static class Program
         menu.Items.Add("도구 막대 표시", null, (_, _) => ShowOverlay());
         menu.Items.Add("드로우 모드 전환", null, (_, _) => QueueToggle(false));
         menu.Items.Add("드로우 모드 새로 시작", null, (_, _) => QueueToggle(true));
+        var displayMenu = new Forms.ToolStripMenuItem("주석 화면");
+        void PinDisplay(string? deviceName)
+        {
+            try
+            {
+                using RegistryKey key = Registry.CurrentUser.CreateSubKey(settingsKey);
+                if (deviceName is null) key.DeleteValue("Display", throwOnMissingValue: false);
+                else key.SetValue("Display", deviceName, RegistryValueKind.String);
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            {
+                MessageBox.Show(error.Message, "화면 설정을 저장할 수 없습니다");
+                return;
+            }
+            // Move the toolbar to the chosen display right away.
+            if (overlay?.IsVisible == true && overlay.IsDrawingMode == false) OpenOnCursor(draw: false);
+            else if (overlay?.IsVisible != true) ShowOverlay();
+        }
+        displayMenu.DropDownOpening += (_, _) =>
+        {
+            displayMenu.DropDownItems.Clear();
+            try { ScreenBadge.ShowAll(); }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                ScreenBadge.HideAll();
+            }
+            string? pinned = PinnedDisplayName();
+            var follow = new Forms.ToolStripMenuItem("커서가 있는 화면을 따라가기") { Checked = pinned is null };
+            follow.Click += (_, _) => PinDisplay(null);
+            displayMenu.DropDownItems.Add(follow);
+            foreach (var screen in Forms.Screen.AllScreens.OrderBy(ScreenBadge.NumberOf))
+            {
+                Drawing.Rectangle b = screen.Bounds;
+                string name = screen.DeviceName;
+                var item = new Forms.ToolStripMenuItem(
+                    $"화면 {ScreenBadge.NumberOf(screen)} · {ScreenBadge.PlaceOf(screen)} · {b.Width}×{b.Height}")
+                {
+                    Checked = string.Equals(pinned, name, StringComparison.OrdinalIgnoreCase)
+                };
+                item.Click += (_, _) => PinDisplay(name);
+                displayMenu.DropDownItems.Add(item);
+            }
+        };
+        displayMenu.DropDownClosed += (_, _) => ScreenBadge.HideAll();
+        menu.Closed += (_, _) => ScreenBadge.HideAll();
+        menu.Items.Add(displayMenu);
         const string startupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string startupName = "PenAnnotationOverlay";
         var startOnLogin = new Forms.ToolStripMenuItem("Windows 로그인 시 시작");
@@ -282,6 +400,7 @@ internal static class Program
             _ = app.Dispatcher.BeginInvoke(new Action(() =>
             {
                 Interlocked.Exchange(ref pendingPenRequest, 0);
+                if (!captureBlocked) RememberPenDisplay(Forms.Screen.FromPoint(Forms.Cursor.Position).DeviceName);
                 if (!captureBlocked && Environment.TickCount64 >= penWakeAt) ShowOverlay();
             }));
         }, null, Timeout.Infinite, executeOnlyOnce: false);
