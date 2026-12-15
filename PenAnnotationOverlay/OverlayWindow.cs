@@ -236,9 +236,9 @@ internal sealed partial class OverlayWindow : Window
         }
 
         tools.Children.Add(modeLabel);
-        SetToolContent(eraserButton, "지우기", "M2,11 L10,3 Q11,2 12,3 L16,7 Q17,8 16,9 L10,15 H6 Z M6,7 L12,13 M10,15 H16", "Alt+D");
+        SetToolContent(eraserButton, "지우기", "M2,11 L10,3 Q11,2 12,3 L16,7 Q17,8 16,9 L10,15 H6 Z M6,7 L12,13 M10,15 H16", "Alt+A");
         eraserButton.Click += (_, _) => SetEraser(!erasing);
-        eraserButton.ToolTip = "지우기 (Alt+D) · 길게 누르면 모든 선 지우기";
+        eraserButton.ToolTip = "지우기 (Alt+A) · 길게 누르면 모든 선 지우기";
         drawingTools.Children.Add(eraserButton);
         drawingTools.Children.Add(MakeButton("복사", "M6,6 H15 V16 H6 Z M3,12 H2 V2 H12 V3", "Ctrl+C",
             () => _ = ExportAsync(copy: true)));
@@ -372,7 +372,7 @@ internal sealed partial class OverlayWindow : Window
             }
             return;
         }
-        if (e.Key == Key.System && e.SystemKey == Key.D && Keyboard.Modifiers == ModifierKeys.Alt)
+        if (e.Key == Key.System && e.SystemKey == Key.A && Keyboard.Modifiers == ModifierKeys.Alt)
         {
             e.Handled = true;
             if (!e.IsRepeat) BeginEraserKey();
