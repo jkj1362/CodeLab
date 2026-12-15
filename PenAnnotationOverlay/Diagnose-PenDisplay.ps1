@@ -3,7 +3,7 @@
   Shows which monitor Windows reports each pen tablet as mapped to, and how pen input arrives.
 .DESCRIPTION
   Run in PowerShell on the PC to check (no admin rights needed, nothing is changed):
-    .\Diagnose-PenDisplay.ps1             # monitors, pen devices and the monitor the app would use
+    .\Diagnose-PenDisplay.ps1             # monitors, pen devices and the selected annotation display
     .\Diagnose-PenDisplay.ps1 -Listen 20  # also record input for 20 seconds: move the pen over the tablet
   Send the whole output when asking about a tablet that is not followed correctly.
 #>
@@ -129,15 +129,11 @@ foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
 Write-Host "`n== Pointer devices as Windows reports them ==" -ForegroundColor Cyan
 [PenDiag]::PointerDevices()
 
-Write-Host "`n== Verdict (what Pen Annotation Overlay uses to place the drawing surface) ==" -ForegroundColor Cyan
-$text = [PenDiag]::PointerDevices()
-$hit = @()
-foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
-    $b = $s.Bounds
-    if ($text -match [regex]::Escape("pen] '") -and $text -match [regex]::Escape("mapped to ($($b.X),$($b.Y))-($($b.X + $b.Width),$($b.Y + $b.Height))")) { $hit += $s.DeviceName }
-}
-if ($hit.Count -gt 0) { "  Windows reports the pen as mapped to: $($hit -join ', '). The app uses this only until it has seen the pen move; after that it uses the monitor the pen was actually on. Some drivers keep a default here that ignores their own monitor setting." }
-else { "  No pen is mapped to a single monitor in Windows. The app falls back to the monitor the pen was last seen on, then the cursor's monitor." }
+Write-Host "`n== Annotation display ==" -ForegroundColor Cyan
+$selection = Get-ItemProperty 'HKCU:\Software\PenAnnotationOverlay' -Name Display -ErrorAction SilentlyContinue
+$annotationDisplay = [System.Windows.Forms.Screen]::AllScreens | Where-Object DeviceName -eq $selection.Display | Select-Object -First 1
+if (-not $annotationDisplay) { $annotationDisplay = [System.Windows.Forms.Screen]::PrimaryScreen }
+"  Toolbar and drawing surface: $($annotationDisplay.DeviceName)"
 
 Write-Host "`n== HID pen/vendor devices ==" -ForegroundColor Cyan
 [PenDiag]::HidPenDevices()

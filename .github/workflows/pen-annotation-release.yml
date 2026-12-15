@@ -76,5 +76,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'pen-installer/PenAnnotationOverlay-Setup-x64.exe'
-          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with optional login startup. Adds automatic detection for Wacom driver pen input. In cursor mode, the toolbar follows the monitor selected by the pen cursor. While drawing, automatic pen detection pauses."
+          gh release create $env:GITHUB_REF_NAME $installer --verify-tag --latest=false --title "Pen Annotation Overlay $env:GITHUB_REF_NAME" --notes "Windows x64 installer with optional login startup. Choose a display in the Annotation Screen tray menu to open both the toolbar and drawing overlay there. Pen activity can wake the toolbar, and automatic detection pauses during drawing. The eraser shortcut is Alt+A."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

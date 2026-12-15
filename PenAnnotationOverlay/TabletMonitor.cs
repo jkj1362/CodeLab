@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using Forms = System.Windows.Forms;
 
 namespace PenAnnotationOverlay;
@@ -9,11 +10,13 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     private const int DeviceChange = 0x0219;
     private const int DeviceArrival = 0x8000;
     private const int DeviceRemoval = 0x8004;
+    private const uint MouseDevice = 0;
     private const uint HidDevice = 2;
     private const uint WacomVendor = 0x056A;
     private const ushort WacomPage = 0xFF00;
     private const ushort WacomPenUsage = 0x0A;
     private const uint DeviceInfoCommand = 0x2000000B;
+    private const uint DeviceNameCommand = 0x20000007;
 
     private const int StopMessage = 0x8001;
     private const int SyncCaptureMessage = 0x8002;
@@ -33,9 +36,11 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
     private const int MouseQuietMilliseconds = 400;
     // Shortly after the mouse stops, tell the watcher to take the cursor position as already seen,
     // so the mouse's own movement is not mistaken for pen movement by the next pen report.
-    private const int MouseSettleMilliseconds = 350;
+    private const int MouseSettleMilliseconds = 40;
     private readonly Action onMouseSettled;
     private readonly Forms.Timer mouseSettle;
+    private nint lastMouseDevice;
+    private bool lastMouseWasWacom;
 
     internal bool IsListening => wakeRegistered;
 
@@ -64,7 +69,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
         wacomCursorSettle.Tick += (_, _) =>
         {
             wacomCursorSettle.Stop();
-            if (wakeRegistered && shouldFollowPen()) onPenInput(true);
+            if (wakeRegistered && !mouseSettle.Enabled && shouldFollowPen()) onPenInput(true);
         };
         var hid = new DeviceInterface
         {
@@ -81,6 +86,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
         {
             settle.Stop();
             wacomCursorSettle.Stop();
+            mouseSettle.Stop();
         }
         if (wakeRegistered == enabled) return true;
         const uint sink = 0x00000100;
@@ -126,67 +132,75 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
             syncCapture(this);
             return;
         }
-        if (message.Msg == 0x00FF && wakeRegistered && IsMouseReport(message.LParam))
+        if (message.Msg == 0x00FF && wakeRegistered)
         {
-            lastMouseAt = Environment.TickCount64;
-            mouseSettle.Stop();
-            mouseSettle.Start();
-        }
-        else if (message.Msg == 0x00FF && wakeRegistered && Environment.TickCount64 >= rearmAt && shouldFollowPen())
-        {
-            switch (ReadPenSource(message.LParam))
+            InputSource source = ReadInputSource(message.LParam);
+            if (source == InputSource.Mouse)
             {
-                case PenSource.Standard:
-                    // Drivers that inject mouse events for their pen (Wacom) are handled below, not here.
-                    if (Environment.TickCount64 - lastMouseAt > MouseQuietMilliseconds) onPenInput(false);
-                    break;
-                case PenSource.Wacom:
+                lastMouseAt = Environment.TickCount64;
+                wacomCursorSettle.Stop();
+                mouseSettle.Stop();
+                mouseSettle.Start();
+            }
+            else if (Environment.TickCount64 >= rearmAt && shouldFollowPen())
+            {
+                if (source == InputSource.Standard && Environment.TickCount64 - lastMouseAt > MouseQuietMilliseconds)
+                    onPenInput(false);
+                else if (source == InputSource.Wacom)
                     wacomCursorSettle.Start();
-                    break;
             }
         }
         if (wakeRegistered && message.Msg == DeviceChange && message.WParam.ToInt64() is DeviceArrival or DeviceRemoval)
         {
+            lastMouseDevice = 0;
             settle.Stop();
             settle.Start();
         }
         base.WndProc(ref message);
     }
 
-    private enum PenSource { None, Standard, Wacom }
+    private enum InputSource { None, Mouse, Standard, Wacom }
 
-    private static bool IsMouseReport(nint report)
-    {
-        const uint readHeader = 0x10000005;
-        uint bytes = (uint)Marshal.SizeOf<RawHeader>();
-        return GetRawInputData(report, readHeader, out RawHeader header, ref bytes, bytes) != uint.MaxValue && header.Type == 0;
-    }
-
-    private static PenSource ReadPenSource(nint report)
+    private InputSource ReadInputSource(nint report)
     {
         const uint readHeader = 0x10000005;
         uint bytes = (uint)Marshal.SizeOf<RawHeader>();
         if (GetRawInputData(report, readHeader, out RawHeader header, ref bytes, bytes) == uint.MaxValue ||
-            header.Type != HidDevice || header.Device == 0) return PenSource.None;
-        return ReadDevicePenSource(header.Device);
+            header.Device == 0) return InputSource.None;
+
+        if (header.Type == HidDevice) return ReadDevicePenSource(header.Device);
+        if (header.Type != MouseDevice) return InputSource.None;
+
+        // Wacom can also publish mouse packets for its pen. The vendor HID report
+        // drives detection; these companion packets must not cancel that wake.
+        if (header.Device != lastMouseDevice)
+        {
+            lastMouseDevice = header.Device;
+            var name = new StringBuilder(512);
+            uint characters = (uint)name.Capacity;
+            lastMouseWasWacom = GetRawInputDeviceName(header.Device, DeviceNameCommand, name, ref characters) != uint.MaxValue &&
+                name.ToString().Contains("VID_056A", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return lastMouseWasWacom ? InputSource.None : InputSource.Mouse;
     }
 
-    private static PenSource ReadDevicePenSource(nint device)
+    private static InputSource ReadDevicePenSource(nint device)
     {
         var info = new RawHidInfo { Size = 32 };
         uint bytes = info.Size;
         if (GetRawInputDeviceInfo(device, DeviceInfoCommand, ref info, ref bytes) == uint.MaxValue)
-            return PenSource.None;
+            return InputSource.None;
 
         return ClassifyPenSource(info.Vendor, info.UsagePage, info.Usage);
     }
 
-    private static PenSource ClassifyPenSource(uint vendor, ushort page, ushort usage)
+    private static InputSource ClassifyPenSource(uint vendor, ushort page, ushort usage)
     {
         // 0x01 is the generic digitizer collection some tablet drivers (XP-Pen) expose in Windows Ink mode.
-        if (page == 0x0D && usage is 0x01 or 0x02 or 0x20) return PenSource.Standard;
-        if (vendor == WacomVendor && page == WacomPage && usage == WacomPenUsage) return PenSource.Wacom;
-        return PenSource.None;
+        if (page == 0x0D && usage is 0x01 or 0x02 or 0x20) return InputSource.Standard;
+        if (vendor == WacomVendor && page == WacomPage && usage == WacomPenUsage) return InputSource.Wacom;
+        return InputSource.None;
     }
 
     private static bool HasPenTablet()
@@ -202,7 +216,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
                 for (int i = 0; i < available; i++)
                 {
                     if (devices[i].Type != HidDevice) continue;
-                    if (ReadDevicePenSource(devices[i].Handle) != PenSource.None) return true;
+                    if (ReadDevicePenSource(devices[i].Handle) != InputSource.None) return true;
                 }
             }
         }
@@ -282,4 +296,7 @@ internal sealed class TabletMonitor : Forms.NativeWindow, IDisposable
 
     [DllImport("user32.dll", EntryPoint = "GetRawInputDeviceInfoW")]
     private static extern uint GetRawInputDeviceInfo(nint device, uint command, ref RawHidInfo info, ref uint size);
+
+    [DllImport("user32.dll", EntryPoint = "GetRawInputDeviceInfoW", CharSet = CharSet.Unicode)]
+    private static extern uint GetRawInputDeviceName(nint device, uint command, StringBuilder name, ref uint size);
 }

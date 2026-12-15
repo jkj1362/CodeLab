@@ -1,68 +1,30 @@
 using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using Drawing = System.Drawing;
+using System.IO;
+using System.Linq;
+using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
 namespace PenAnnotationOverlay;
 
-// Finds the display a pen tablet is mapped to, as Windows reports it for each pointer device.
 internal static class PenDisplay
 {
-    private const uint IntegratedPen = 1, ExternalPen = 2;
+    internal const string SettingsKey = @"Software\PenAnnotationOverlay";
 
-    // Returns the displays that pen devices are mapped to. A device mapped to the whole virtual
-    // desktop (an unmapped tablet) does not single out a display, so it is skipped.
-    internal static List<Forms.Screen> MappedScreens()
+    internal static Forms.Screen SelectedScreen()
     {
-        var found = new List<Forms.Screen>();
+        string? name = null;
         try
         {
-            uint count = 0;
-            if (!GetPointerDevices(ref count, null) || count == 0 || count > 256) return found;
-            var devices = new PointerDeviceInfo[count];
-            if (!GetPointerDevices(ref count, devices)) return found;
-            for (int i = 0; i < count; i++)
-            {
-                if (devices[i].PointerDeviceType is not (IntegratedPen or ExternalPen)) continue;
-                if (!GetPointerDeviceRects(devices[i].Device, out _, out Rect display)) continue;
-                var bounds = Drawing.Rectangle.FromLTRB(display.Left, display.Top, display.Right, display.Bottom);
-                foreach (Forms.Screen screen in Forms.Screen.AllScreens)
-                {
-                    if (screen.Bounds == bounds && !found.Exists(s => s.DeviceName == screen.DeviceName)) found.Add(screen);
-                }
-            }
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(SettingsKey);
+            name = key?.GetValue("Display") as string;
         }
-        catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException or MarshalDirectiveException)
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
         {
-            // Older Windows without pointer device queries: fall back to what the pen was last seen on.
+            // Use the primary display if the selection cannot be read.
         }
-        return found;
+
+        return Forms.Screen.AllScreens.FirstOrDefault(screen =>
+            string.Equals(screen.DeviceName, name, StringComparison.OrdinalIgnoreCase)) ??
+            Forms.Screen.PrimaryScreen ?? Forms.Screen.AllScreens[0];
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Rect
-    {
-        internal int Left, Top, Right, Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct PointerDeviceInfo
-    {
-        internal uint DisplayOrientation;
-        internal IntPtr Device;
-        internal uint PointerDeviceType;
-        internal IntPtr Monitor;
-        internal uint StartingCursorId;
-        internal ushort MaxActiveContacts;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 520)] internal string ProductString;
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetPointerDevices(ref uint count, [Out] PointerDeviceInfo[]? devices);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetPointerDeviceRects(IntPtr device, out Rect pointerRect, out Rect displayRect);
 }
