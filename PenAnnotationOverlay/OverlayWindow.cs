@@ -57,6 +57,8 @@ internal sealed partial class OverlayWindow : Window
 
     internal bool HasUnsavedChanges => HasPendingNotes || revision != savedRevision;
     internal bool IsSaving { get; private set; }
+    private const string ExitGlyph = "M5,5 L13,13 M13,5 L5,13";
+    private Button exitButton = null!;
     internal bool IsDrawingMode { get; private set; }
     // Plain board: an opaque black canvas instead of the translucent overlay on the live screen.
     internal bool IsPlainBoard { get; private set; }
@@ -190,6 +192,8 @@ internal sealed partial class OverlayWindow : Window
         artwork.Visibility = tint.Visibility = drawingBorder.Visibility = voiceUi.Visibility =
             useDrawing ? Visibility.Visible : Visibility.Collapsed;
         drawingTools.Visibility = statusLayer.Visibility = useDrawing ? Visibility.Visible : Visibility.Collapsed;
+        if (useDrawing) SetToolContent(exitButton, "드로우 끄기 · 커서 모드로", ExitGlyph, "Esc");
+        else SetToolContent(exitButton, "도구 막대 숨기기", ExitGlyph, null);
         modeLabel.Text = !useDrawing ? "커서 · Alt+Q 일반 드로우 · Alt+A 오버레이"
             : plain ? "일반 드로우 · Alt+Q" : "오버레이 드로우 · Alt+A";
         if (IsVisible)
@@ -279,9 +283,13 @@ internal sealed partial class OverlayWindow : Window
             () => NewFrameRequested?.Invoke(this, EventArgs.Empty)));
         tools.Children.Add(drawingTools);
 
-        var exit = MakeButton("도구 막대 숨기기", "M5,5 L13,13 M13,5 L5,13", null,
-            () => HideRequested?.Invoke(this, EventArgs.Empty));
-        tools.Children.Add(exit);
+        exitButton = MakeButton("도구 막대 숨기기", ExitGlyph, null, () =>
+        {
+            // Drawing: leave it (same as Esc). Cursor mode: hide the toolbar.
+            if (IsDrawingMode) SetDrawingMode(false);
+            else HideRequested?.Invoke(this, EventArgs.Empty);
+        });
+        tools.Children.Add(exitButton);
         return new Border
         {
             Child = tools, Background = Navy, BorderBrush = Aqua, BorderThickness = new Thickness(2),
