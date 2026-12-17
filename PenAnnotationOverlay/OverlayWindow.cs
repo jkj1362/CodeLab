@@ -57,7 +57,6 @@ internal sealed partial class OverlayWindow : Window
 
     internal bool HasUnsavedChanges => HasPendingNotes || revision != savedRevision;
     internal bool IsSaving { get; private set; }
-    private const double ToolbarTopOffset = 48;
     private const string ExitGlyph = "M5,5 L13,13 M13,5 L5,13";
     private Button exitButton = null!;
     internal bool IsDrawingMode { get; private set; }
@@ -193,7 +192,11 @@ internal sealed partial class OverlayWindow : Window
         artwork.Visibility = tint.Visibility = drawingBorder.Visibility = voiceUi.Visibility =
             useDrawing ? Visibility.Visible : Visibility.Collapsed;
         drawingTools.Visibility = statusLayer.Visibility = useDrawing ? Visibility.Visible : Visibility.Collapsed;
-        toolbar.Margin = useDrawing ? new Thickness(12, 12 + ToolbarTopOffset, 12, 12) : new Thickness(12);
+        // The toolbar rests just above the taskbar, clear of a browser's tab strip.
+        DpiScale toolbarDpi = VisualTreeHelper.GetDpi(this);
+        double taskbarInset = Math.Max(0, bounds.Bottom - WorkArea.Bottom) / toolbarDpi.DpiScaleY;
+        toolbar.Margin = useDrawing ? new Thickness(12, 12, 12, 12 + taskbarInset) : new Thickness(12);
+        toolbar.VerticalAlignment = useDrawing ? VerticalAlignment.Bottom : VerticalAlignment.Top;
         if (useDrawing) SetToolContent(exitButton, "드로우 끄기 · 커서 모드로", ExitGlyph, "Esc");
         else SetToolContent(exitButton, "도구 막대 숨기기", ExitGlyph, null);
         modeLabel.Text = !useDrawing ? "커서 · Alt+Q 일반 드로우 · Alt+A 오버레이"
@@ -220,16 +223,25 @@ internal sealed partial class OverlayWindow : Window
         if (modeChanged) DrawingModeChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void PlaceCompact(Size desired, DpiScale dpi) =>
-        Native.Place(this, CompactBounds(bounds, desired, dpi));
+    // The monitor minus the taskbar.
+    private Drawing.Rectangle WorkArea
+    {
+        get
+        {
+            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+                if (screen.Bounds == bounds) return screen.WorkingArea;
+            return bounds;
+        }
+    }
 
-    private static Drawing.Rectangle CompactBounds(Drawing.Rectangle monitor, Size desired, DpiScale dpi)
+    private void PlaceCompact(Size desired, DpiScale dpi) =>
+        Native.Place(this, CompactBounds(bounds, WorkArea, desired, dpi));
+
+    private static Drawing.Rectangle CompactBounds(Drawing.Rectangle monitor, Drawing.Rectangle area, Size desired, DpiScale dpi)
     {
         int width = Math.Clamp((int)Math.Ceiling(desired.Width * dpi.DpiScaleX), 1, monitor.Width);
         int height = Math.Clamp((int)Math.Ceiling(desired.Height * dpi.DpiScaleY), 1, monitor.Height);
-        // Sit below a browser's tab strip instead of covering it.
-        int top = Math.Min((int)Math.Round(ToolbarTopOffset * dpi.DpiScaleY), Math.Max(0, monitor.Height - height));
-        return new Drawing.Rectangle(monitor.Left + (monitor.Width - width) / 2, monitor.Top + top, width, height);
+        return new Drawing.Rectangle(monitor.Left + (monitor.Width - width) / 2, Math.Max(monitor.Top, area.Bottom - height), width, height);
     }
 
     private IntPtr AllowNormalCursor(IntPtr handle, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -374,7 +386,7 @@ internal sealed partial class OverlayWindow : Window
         {
             Child = status, Style = style, Background = Navy, Padding = new Thickness(8),
             Margin = new Thickness(12), CornerRadius = new CornerRadius(8),
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top
         };
     }
     private Stroke? FindAnnotation(Point point)
