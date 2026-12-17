@@ -58,6 +58,17 @@ internal sealed partial class OverlayWindow : Window
     internal bool HasUnsavedChanges => HasPendingNotes || revision != savedRevision;
     internal bool IsSaving { get; private set; }
     internal bool IsDrawingMode { get; private set; }
+    // Plain board: an opaque black canvas instead of the translucent overlay on the live screen.
+    internal bool IsPlainBoard { get; private set; }
+    private static readonly (string Name, Color Color)[] PenColors =
+    {
+        ("노란색", Color.FromRgb(255, 204, 73)),
+        ("흰색", Color.FromRgb(255, 255, 255)),
+        ("청록색", Color.FromRgb(64, 224, 208))
+    };
+    private readonly List<Button> colorButtons = new();
+    private static readonly Brush PlainBoardBrush = Paint("#000000");
+    private static readonly Brush OverlayTintBrush = Paint("#40335870");
     internal event EventHandler? NewFrameRequested;
     internal event EventHandler? HideRequested;
     internal event EventHandler? DrawingModeChanged;
@@ -96,7 +107,7 @@ internal sealed partial class OverlayWindow : Window
         };
         ink.DefaultDrawingAttributes = new DrawingAttributes
         {
-            Color = Color.FromRgb(255, 204, 73), Width = 4, Height = 4, FitToCurve = true, IgnorePressure = false
+            Color = PenColors[0].Color, Width = 4, Height = 4, FitToCurve = true, IgnorePressure = false
         };
         ink.StrokeCollected += (_, e) =>
         {
@@ -147,14 +158,15 @@ internal sealed partial class OverlayWindow : Window
 
     internal void SetMonitorBounds(Drawing.Rectangle monitor) => bounds = monitor;
 
-    internal void ShowInMode(bool useDrawing)
+    internal void ShowInMode(bool useDrawing, bool plain = false)
     {
         Show();
-        SetDrawingMode(useDrawing);
+        SetDrawingMode(useDrawing, plain);
     }
 
-    internal void SetDrawingMode(bool useDrawing)
+    internal void SetDrawingMode(bool useDrawing, bool plain = false)
     {
+        plain &= useDrawing;
         FinishVoiceHold();
         FinishNoteDrag();
         CancelEraserKey();
@@ -169,6 +181,8 @@ internal sealed partial class OverlayWindow : Window
 
         bool modeChanged = IsDrawingMode != useDrawing;
         IsDrawingMode = useDrawing;
+        IsPlainBoard = plain;
+        tint.Background = plain ? PlainBoardBrush : OverlayTintBrush;
         drawing = false;
         ClearHover();
         status.Text = IdleHint;
@@ -176,7 +190,8 @@ internal sealed partial class OverlayWindow : Window
         artwork.Visibility = tint.Visibility = drawingBorder.Visibility = voiceUi.Visibility =
             useDrawing ? Visibility.Visible : Visibility.Collapsed;
         drawingTools.Visibility = statusLayer.Visibility = useDrawing ? Visibility.Visible : Visibility.Collapsed;
-        modeLabel.Text = useDrawing ? "드로우 모드 · Alt+Q" : "일반 커서 · Alt+Q";
+        modeLabel.Text = !useDrawing ? "커서 · Alt+Q 일반 드로우 · Alt+A 오버레이"
+            : plain ? "일반 드로우 · Alt+Q" : "오버레이 드로우 · Alt+A";
         if (IsVisible)
         {
             if (useDrawing) Native.Place(this, bounds);
@@ -236,9 +251,25 @@ internal sealed partial class OverlayWindow : Window
         }
 
         tools.Children.Add(modeLabel);
-        SetToolContent(eraserButton, "지우기", "M2,11 L10,3 Q11,2 12,3 L16,7 Q17,8 16,9 L10,15 H6 Z M6,7 L12,13 M10,15 H16", "Alt+A");
+        for (int i = 0; i < PenColors.Length; i++)
+        {
+            int index = i;
+            var swatch = new Button
+            {
+                Width = 28, Height = 28, Margin = new Thickness(3, 2, 3, 2), Padding = new Thickness(0),
+                Cursor = Cursors.Hand, ToolTip = $"펜 색상 · {PenColors[i].Name}",
+                Background = new SolidColorBrush(PenColors[i].Color), BorderBrush = White,
+                Template = SwatchTemplate()
+            };
+            AutomationProperties.SetName(swatch, $"펜 색상 {PenColors[i].Name}");
+            swatch.Click += (_, _) => SelectPenColor(index);
+            colorButtons.Add(swatch);
+            drawingTools.Children.Add(swatch);
+        }
+        SelectPenColor(0, announce: false);
+        SetToolContent(eraserButton, "지우기", "M2,11 L10,3 Q11,2 12,3 L16,7 Q17,8 16,9 L10,15 H6 Z M6,7 L12,13 M10,15 H16", "Alt+Z");
         eraserButton.Click += (_, _) => SetEraser(!erasing);
-        eraserButton.ToolTip = "지우기 (Alt+A) · 길게 누르면 모든 선 지우기";
+        eraserButton.ToolTip = "지우기 (Alt+Z) · 길게 누르면 모든 선 지우기";
         drawingTools.Children.Add(eraserButton);
         drawingTools.Children.Add(MakeButton("복사", "M6,6 H15 V16 H6 Z M3,12 H2 V2 H12 V3", "Ctrl+C",
             () => _ = ExportAsync(copy: true)));
@@ -257,6 +288,33 @@ internal sealed partial class OverlayWindow : Window
             CornerRadius = new CornerRadius(12), Padding = new Thickness(8), Margin = new Thickness(12),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top
         };
+    }
+
+    // A swatch with a ring (and a small gap) around it while selected.
+    private static ControlTemplate SwatchTemplate()
+    {
+        var dot = new FrameworkElementFactory(typeof(Border));
+        dot.SetValue(Border.CornerRadiusProperty, new CornerRadius(14));
+        dot.SetBinding(Border.BackgroundProperty, new Binding(nameof(Control.Background)) { RelativeSource = RelativeSource.TemplatedParent });
+        var ring = new FrameworkElementFactory(typeof(Border));
+        ring.SetValue(Border.CornerRadiusProperty, new CornerRadius(14));
+        ring.SetValue(Border.PaddingProperty, new Thickness(2));
+        ring.SetBinding(Border.BorderBrushProperty, new Binding(nameof(Control.BorderBrush)) { RelativeSource = RelativeSource.TemplatedParent });
+        ring.SetBinding(Border.BorderThicknessProperty, new Binding(nameof(Control.BorderThickness)) { RelativeSource = RelativeSource.TemplatedParent });
+        ring.AppendChild(dot);
+        return new ControlTemplate(typeof(Button)) { VisualTree = ring };
+    }
+
+    private void SelectPenColor(int index, bool announce = true)
+    {
+        Color color = PenColors[index].Color;
+        ink.DefaultDrawingAttributes.Color = color;
+        for (int i = 0; i < colorButtons.Count; i++)
+            colorButtons[i].BorderThickness = new Thickness(i == index ? 2 : 0);
+        if (!announce) return;
+        // Picking a colour means drawing with it, so leave the eraser.
+        if (erasing) SetEraser(false);
+        ink.Focus();
     }
 
     private static void SetToolContent(ButtonBase button, string name, string geometry, string? shortcut)
@@ -372,7 +430,7 @@ internal sealed partial class OverlayWindow : Window
             }
             return;
         }
-        if (e.Key == Key.System && e.SystemKey == Key.A && Keyboard.Modifiers == ModifierKeys.Alt)
+        if (e.Key == Key.System && e.SystemKey == Key.Z && Keyboard.Modifiers == ModifierKeys.Alt)
         {
             e.Handled = true;
             if (!e.IsRepeat) BeginEraserKey();
@@ -423,7 +481,7 @@ internal sealed partial class OverlayWindow : Window
         tags.TryGetValue(stroke, out NumberTag? previous);
         if (previous?.Number == number) return;
         Track(() => SetTag(stroke, previous));
-        SetTag(stroke, new NumberTag(number, previous?.Anchor ?? hoverPoint));
+        SetTag(stroke, new NumberTag(number, previous?.Anchor ?? hoverPoint, stroke.DrawingAttributes.Color));
         status.Text = $"{number}번 태그";
     }
 
@@ -460,23 +518,25 @@ internal sealed partial class OverlayWindow : Window
         return brush;
     }
 
-    private sealed class NumberTag(int number, Point anchor)
+    // The tag takes the colour of the stroke it belongs to.
+    private sealed class NumberTag(int number, Point anchor, Color color)
     {
+        private readonly Brush accent = Paint(color.ToString());
         internal int Number { get; } = number;
         internal Point Anchor { get; } = anchor;
         internal void SetHighlighted(bool active)
         {
-            Badge.Background = active ? Aqua : Navy;
-            ((TextBlock)Badge.Child).Foreground = active ? Navy : White;
+            Badge.Background = active ? accent : Navy;
+            ((TextBlock)Badge.Child).Foreground = active ? Navy : accent;
         }
 
         internal Border Badge { get; } = new()
         {
-            Width = 32, Height = 32, Background = Navy, BorderBrush = Aqua,
+            Width = 32, Height = 32, Background = Navy, BorderBrush = Paint(color.ToString()),
             BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(16),
             Child = new TextBlock
             {
-                Text = number.ToString(), Foreground = White, FontSize = 18, FontWeight = FontWeights.Bold,
+                Text = number.ToString(), Foreground = Paint(color.ToString()), FontSize = 18, FontWeight = FontWeights.Bold,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             }
         };

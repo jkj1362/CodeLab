@@ -24,7 +24,7 @@ internal sealed partial class OverlayWindow
     };
     private bool eraserKeyDown, eraserKeyCleared;
 
-    // Alt+A: tap toggles the eraser (applied on release), hold clears every stroke.
+    // Alt+Z: tap toggles the eraser (applied on release), hold clears every stroke.
     private void BeginEraserKey()
     {
         if (eraserKeyDown) return;
@@ -46,7 +46,7 @@ internal sealed partial class OverlayWindow
     private void ProcessKeyUp(object sender, KeyEventArgs e)
     {
         // Alt may be released before D, which turns the key-up into a plain D.
-        if ((e.Key != Key.A && !(e.Key == Key.System && e.SystemKey == Key.A)) || !eraserKeyDown) return;
+        if ((e.Key != Key.Z && !(e.Key == Key.System && e.SystemKey == Key.Z)) || !eraserKeyDown) return;
         e.Handled = true;
         eraserKeyTimer.Stop();
         bool cleared = eraserKeyCleared;

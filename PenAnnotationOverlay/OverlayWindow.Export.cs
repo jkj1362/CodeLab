@@ -78,26 +78,30 @@ internal sealed partial class OverlayWindow
             foreach (VoiceNote note in voiceNotes.Values) note.UpdatePresentation();
         }
 
-        BitmapSource screen;
-        double previousOpacity = Opacity;
-        Opacity = 0;
-        try
+        BitmapSource? screen = null;
+        if (!IsPlainBoard)
         {
-            // Let the compositor present the desktop without this window while preserving foreground focus.
-            await Task.Delay(80);
-            Native.FlushComposition();
-            screen = Native.CaptureScreen(bounds);
-        }
-        finally
-        {
-            Opacity = previousOpacity;
+            double previousOpacity = Opacity;
+            Opacity = 0;
+            try
+            {
+                // Let the compositor present the desktop without this window while preserving foreground focus.
+                await Task.Delay(80);
+                Native.FlushComposition();
+                screen = Native.CaptureScreen(bounds);
+            }
+            finally
+            {
+                Opacity = previousOpacity;
+            }
         }
 
         var composed = new DrawingVisual();
         using (DrawingContext drawingContext = composed.RenderOpen())
         {
             var area = new Rect(0, 0, width, height);
-            drawingContext.DrawImage(screen, area);
+            if (screen is null) drawingContext.DrawRectangle(Brushes.Black, null, area);
+            else drawingContext.DrawImage(screen, area);
             drawingContext.DrawImage(annotations, area);
         }
         var image = new RenderTargetBitmap(bounds.Width, bounds.Height, dpiX, dpiY, PixelFormats.Pbgra32);

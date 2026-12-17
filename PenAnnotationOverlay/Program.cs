@@ -50,7 +50,7 @@ internal static class Program
         using var tray = new Forms.NotifyIcon
         {
             Icon = Drawing.SystemIcons.Application,
-            Text = "펜 주석 · Alt+Q",
+            Text = "펜 주석 · Alt+Q 일반 · Alt+A 오버레이",
             ContextMenuStrip = menu,
             Visible = true
         };
@@ -94,7 +94,7 @@ internal static class Program
         OverlayWindow CreateOverlay(Forms.Screen display)
         {
             var window = new OverlayWindow(display.Bounds);
-            window.NewFrameRequested += (_, _) => QueueToggle(true);
+            window.NewFrameRequested += (_, _) => QueueToggle(true, window.IsPlainBoard);
             window.HideRequested += (_, _) => HideOverlay();
             window.DrawingModeChanged += (_, _) =>
             {
@@ -120,7 +120,7 @@ internal static class Program
         }
 
         const string settingsKey = PenDisplay.SettingsKey;
-        void OpenOnSelectedDisplay(bool draw, bool reset = false)
+        void OpenOnSelectedDisplay(bool draw, bool reset = false, bool plain = false)
         {
             if (changingFrame || overlay?.IsSaving == true) return;
             var display = PenDisplay.SelectedScreen();
@@ -134,6 +134,7 @@ internal static class Program
             Drawing.Rectangle previousBounds = activeBounds;
             bool wasVisible = previous?.IsVisible == true;
             bool wasDrawing = previous?.IsDrawingMode == true;
+            bool wasPlain = previous?.IsPlainBoard == true;
             OverlayWindow? created = null;
             try
             {
@@ -150,8 +151,8 @@ internal static class Program
                 }
 
                 window.SetMonitorBounds(display.Bounds);
-                if (window.IsVisible) window.SetDrawingMode(draw);
-                else window.ShowInMode(draw);
+                if (window.IsVisible) window.SetDrawingMode(draw, plain);
+                else window.ShowInMode(draw, plain);
 
                 displays[display.DeviceName] = window;
                 overlay = window;
@@ -164,7 +165,7 @@ internal static class Program
                 else if (next is { IsVisible: true } && !ReferenceEquals(next, previous)) next.Hide();
                 overlay = previous;
                 activeBounds = previousBounds;
-                if (wasVisible) previous?.ShowInMode(wasDrawing);
+                if (wasVisible) previous?.ShowInMode(wasDrawing, wasPlain);
                 MessageBox.Show(exception.Message, "드로우 모드를 열 수 없습니다");
             }
             finally
@@ -220,15 +221,20 @@ internal static class Program
                 == MessageBoxResult.Yes;
         }
 
-        void QueueToggle(bool newFrame) => app.Dispatcher.BeginInvoke(new Action(() =>
+        // plain: the opaque black board (Alt+Q); otherwise the translucent overlay (Alt+A). Asking for
+        // the style that is already open leaves drawing; asking for the other style switches to it.
+        void QueueToggle(bool newFrame, bool plain = true) => app.Dispatcher.BeginInvoke(new Action(() =>
         {
             bool drawing = overlay is { IsVisible: true, IsDrawingMode: true };
-            OpenOnSelectedDisplay(draw: newFrame ? drawing || overlay is null : !drawing, reset: newFrame);
+            bool sameStyle = drawing && overlay!.IsPlainBoard == plain;
+            OpenOnSelectedDisplay(draw: newFrame ? drawing || overlay is null : !sameStyle, reset: newFrame, plain: plain);
         }));
 
         menu.Items.Add("도구 막대 표시", null, (_, _) => ShowOverlay());
-        menu.Items.Add("드로우 모드 전환", null, (_, _) => QueueToggle(false));
-        menu.Items.Add("드로우 모드 새로 시작", null, (_, _) => QueueToggle(true));
+        menu.Items.Add("일반 드로우 전환 (Alt+Q)", null, (_, _) => QueueToggle(false, plain: true));
+        menu.Items.Add("오버레이 드로우 전환 (Alt+A)", null, (_, _) => QueueToggle(false, plain: false));
+        menu.Items.Add("드로우 새로 시작", null, (_, _) =>
+            QueueToggle(true, overlay is { IsVisible: true, IsDrawingMode: true } ? overlay.IsPlainBoard : true));
         var displayMenu = new Forms.ToolStripMenuItem("주석 화면");
         void SelectDisplay(string deviceName)
         {
@@ -310,20 +316,21 @@ internal static class Program
         };
         menu.Items.Add(startOnLogin);
         menu.Items.Add("종료 (펜 감지 계속)", null, (_, _) => Quit());
-        tray.DoubleClick += (_, _) => QueueToggle(false);
+        tray.DoubleClick += (_, _) => QueueToggle(false, plain: true);
         host.AddHook((IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
         {
             if (message != 0x0312) return IntPtr.Zero;
             int id = wParam.ToInt32();
-            if (id == 1)
+            if (id is 1 or 2)
             {
                 handled = true;
-                QueueToggle(false);
+                QueueToggle(false, plain: id == 1);
             }
             return IntPtr.Zero;
         });
         bool toggleRegistered = Native.RegisterHotKey(host.Handle, 1, 0x4001, 0x51);
-        if (!toggleRegistered) tray.Text = "펜 주석 · 트레이에서 전환";
+        bool overlayRegistered = Native.RegisterHotKey(host.Handle, 2, 0x4001, 0x41);
+        if (!toggleRegistered || !overlayRegistered) tray.Text = "펜 주석 · 트레이에서 전환";
         var showWait = ThreadPool.RegisterWaitForSingleObject(showRequest, (_, _) =>
         {
             _ = app.Dispatcher.BeginInvoke(new Action(ShowOverlay));
@@ -353,6 +360,7 @@ internal static class Program
             drawingCapture.Reset();
             PenWakeWatcher.NotifyCaptureChanged(waitForPause: false);
             if (toggleRegistered) Native.UnregisterHotKey(host.Handle, 1);
+            if (overlayRegistered) Native.UnregisterHotKey(host.Handle, 2);
             tray.Visible = false;
         }
     }
