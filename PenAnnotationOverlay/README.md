@@ -4,7 +4,7 @@ Windows의 현재 화면 위에(또는 검은 배경판 위에) 펜으로 표시
 
 ## Windows 설치
 
-[GitHub Releases](https://github.com/jkj1362/CodeLab/releases/tag/pen-annotation-v0.1.14)에서 `PenAnnotationOverlay-Setup-x64.exe`를 내려받아 실행한다. 설치판에는 앱 실행에 필요한 .NET이 들어 있다.
+[GitHub Releases](https://github.com/jkj1362/CodeLab/releases/tag/pen-annotation-v0.1.15)에서 `PenAnnotationOverlay-Setup-x64.exe`를 내려받아 실행한다. 설치판에는 앱 실행에 필요한 .NET이 들어 있다.
 
 설치 후 별도 백그라운드 감지기가 펜 입력과 태블릿 연결을 감시한다. 펜을 움직이거나 대기 중에 태블릿을 연결하면 **일반 커서 모드** 도구 막대가 열린다. **Alt+Q**로 일반 드로우(불투명 검은 배경판), **Alt+A**로 오버레이 드로우(반투명 오버레이)를 켠다. 설치 중 기본 선택인 **Windows 로그인 시 시작**은 알림 영역 메뉴에서도 바꿀 수 있다.
 
