@@ -37,7 +37,7 @@ internal sealed partial class OverlayWindow
             erasing = enabled;
             ApplyInkEditingMode();
             ink.UseCustomCursor = true;
-            ink.Cursor = erasing ? Cursors.Cross : DrawCursor;
+            ink.Cursor = erasing ? EraserCursor : DrawCursor;
             eraserButton.Background = erasing ? Aqua : Paint("#244158");
             eraserButton.Foreground = erasing ? Navy : White;
             ink.Focus();

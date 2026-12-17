@@ -261,7 +261,7 @@ internal sealed partial class OverlayWindow : Window
             var swatch = new Button
             {
                 Width = 28, Height = 28, Margin = new Thickness(3, 2, 3, 2), Padding = new Thickness(0),
-                Cursor = Cursors.Hand, ToolTip = $"펜 색상 · {PenColors[i].Name}",
+                Cursor = Cursors.Hand, ToolTip = $"펜 색상 · {PenColors[i].Name} (Alt+{i + 1})",
                 Background = new SolidColorBrush(PenColors[i].Color), BorderBrush = White,
                 Template = SwatchTemplate()
             };
@@ -316,7 +316,9 @@ internal sealed partial class OverlayWindow : Window
     private void SelectPenColor(int index, bool announce = true)
     {
         Color color = PenColors[index].Color;
+        penIndex = index;
         ink.DefaultDrawingAttributes.Color = color;
+        if (!erasing) ink.Cursor = DrawCursor;
         for (int i = 0; i < colorButtons.Count; i++)
             colorButtons[i].BorderThickness = new Thickness(i == index ? 2 : 0);
         if (!announce) return;
@@ -442,6 +444,13 @@ internal sealed partial class OverlayWindow : Window
         {
             e.Handled = true;
             if (!e.IsRepeat) BeginEraserKey();
+            return;
+        }
+        if (e.Key == Key.System && Keyboard.Modifiers == ModifierKeys.Alt &&
+            e.SystemKey is >= Key.D1 and <= Key.D3 && e.SystemKey - Key.D1 < PenColors.Length)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat && !drawing && !EraseInProgress) SelectPenColor(e.SystemKey - Key.D1);
             return;
         }
         if (e.Key == Key.R && Keyboard.Modifiers == ModifierKeys.None)

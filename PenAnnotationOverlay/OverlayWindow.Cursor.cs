@@ -17,7 +17,13 @@ namespace PenAnnotationOverlay;
 internal sealed partial class OverlayWindow
 {
     private const int EraserHoldMilliseconds = 700;
-    private static readonly Cursor DrawCursor = CreateDrawCursor();
+    // One cursor per pen colour, so the cursor shows the colour that will be drawn.
+    private static Cursor[]? drawCursors;
+    private static Cursor[] DrawCursors => drawCursors ??= PenColors
+        .Select(c => CreateDrawCursor(Drawing.Color.FromArgb(c.Color.R, c.Color.G, c.Color.B))).ToArray();
+    private static readonly Cursor EraserCursor = CreateEraserCursor();
+    private int penIndex;
+    private Cursor DrawCursor => DrawCursors[penIndex];
     private readonly DispatcherTimer eraserKeyTimer = new(DispatcherPriority.Input)
     {
         Interval = TimeSpan.FromMilliseconds(EraserHoldMilliseconds)
@@ -82,17 +88,33 @@ internal sealed partial class OverlayWindow
     }
 
     // High-contrast ring + crosshair so the pen position stays visible on any background.
-    private static Cursor CreateDrawCursor()
+    private static Cursor CreateDrawCursor(Drawing.Color color) => CreateCursor(48, g =>
     {
-        const int size = 48;
-        const float center = size / 2f;
+        const float center = 24f;
+        DrawMark(g, Drawing.Color.Black, 6f, center);
+        DrawMark(g, color, 3f, center);
+    });
+
+    // A ring the size of the eraser, so it shows what will be wiped.
+    private static Cursor CreateEraserCursor() => CreateCursor(48, g =>
+    {
+        const float center = 24f;
+        float r = (float)EraserDiameter / 2f;
+        using var outer = new Drawing.Pen(Drawing.Color.Black, 5f);
+        using var inner = new Drawing.Pen(Drawing.Color.White, 2f);
+        g.DrawEllipse(outer, center - r, center - r, r * 2, r * 2);
+        g.DrawEllipse(inner, center - r, center - r, r * 2, r * 2);
+        g.FillEllipse(Drawing.Brushes.White, center - 1.5f, center - 1.5f, 3f, 3f);
+    });
+
+    private static Cursor CreateCursor(int size, Action<Drawing.Graphics> paint)
+    {
         using var bitmap = new Drawing.Bitmap(size, size, Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (Drawing.Graphics g = Drawing.Graphics.FromImage(bitmap))
         {
             g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias;
             g.Clear(Drawing.Color.Transparent);
-            DrawMark(g, Drawing.Color.Black, 6f, center);
-            DrawMark(g, Drawing.Color.FromArgb(255, 204, 73), 3f, center);
+            paint(g);
         }
 
         IntPtr bitmapHandle = bitmap.GetHbitmap(Drawing.Color.FromArgb(0));
