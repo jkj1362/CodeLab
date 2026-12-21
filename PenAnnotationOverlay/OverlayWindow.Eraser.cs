@@ -69,17 +69,30 @@ internal sealed partial class OverlayWindow
             if (e.StylusDevice is null && IsInkTarget(e.OriginalSource) &&
                 TryBeginVoiceHold(e.MouseDevice, e.GetPosition(ink))) e.Handled = true;
         };
-        ink.PreviewStylusDown += (_, e) => e.Handled = BeginPointer(e.StylusDevice, e.GetPosition(ink));
+        ink.PreviewStylusDown += (_, e) =>
+        {
+            var position = e.GetPosition(ink);
+            var samples = Smoothing == StrokeSmoothing.Off ? null : e.GetStylusPoints(ink);
+            StylusPoint? sample = samples is { Count: > 0 } ? samples[0] : null;
+            e.Handled = BeginPointer(e.StylusDevice, position, sample);
+        };
         ink.PreviewMouseLeftButtonDown += (_, e) =>
         {
             // The stylus handler already processed the corresponding pen contact.
-            e.Handled = erasing && e.StylusDevice is not null || BeginPointer(e.MouseDevice, e.GetPosition(ink));
+            e.Handled = e.StylusDevice is not null && (erasing || Smoothing != StrokeSmoothing.Off) ||
+                BeginPointer(e.MouseDevice, e.GetPosition(ink));
         };
         ink.PreviewStylusMove += (_, e) =>
         {
             if (voiceHold is { } hold && hold.Device == e.StylusDevice)
             {
                 foreach (StylusPoint point in e.GetStylusPoints(ink)) MoveVoiceHold(hold, point);
+                e.Handled = true;
+                return;
+            }
+            if (activeStabilizedStroke?.Device == e.StylusDevice)
+            {
+                AddStabilizedPoints(e.GetStylusPoints(ink));
                 e.Handled = true;
                 return;
             }
@@ -101,6 +114,17 @@ internal sealed partial class OverlayWindow
                 e.Handled = true;
                 return;
             }
+            if (activeStabilizedStroke?.Device == e.MouseDevice)
+            {
+                if (e.LeftButton == MouseButtonState.Pressed)
+                {
+                    Point point = e.GetPosition(ink);
+                    AddStabilizedPoints(new StylusPointCollection { new StylusPoint(point.X, point.Y) });
+                }
+                else FinishStabilizedStroke();
+                e.Handled = true;
+                return;
+            }
             if (eraseDevice == e.MouseDevice)
             {
                 if (e.LeftButton == MouseButtonState.Pressed) SweepTo(e.GetPosition(ink));
@@ -111,6 +135,12 @@ internal sealed partial class OverlayWindow
         };
         ink.PreviewStylusUp += (_, e) =>
         {
+            if (activeStabilizedStroke?.Device == e.StylusDevice)
+            {
+                FinishStabilizedStroke();
+                e.Handled = true;
+                return;
+            }
             if (voiceHold?.Device == e.StylusDevice)
             {
                 FinishVoiceHold(e.GetPosition(ink));
@@ -127,6 +157,12 @@ internal sealed partial class OverlayWindow
         };
         ink.PreviewMouseLeftButtonUp += (_, e) =>
         {
+            if (activeStabilizedStroke?.Device == e.MouseDevice)
+            {
+                FinishStabilizedStroke();
+                e.Handled = true;
+                return;
+            }
             if (voiceHold?.Device == e.MouseDevice)
             {
                 FinishVoiceHold(e.GetPosition(ink));
@@ -143,21 +179,24 @@ internal sealed partial class OverlayWindow
         };
         ink.LostStylusCapture += (_, e) =>
         {
+            if (activeStabilizedStroke?.Device == e.StylusDevice) FinishStabilizedStroke();
             if (voiceHold?.Device == e.StylusDevice) FinishVoiceHold();
             if (eraseDevice == e.StylusDevice) FinishErase();
         };
         ink.LostMouseCapture += (_, e) =>
         {
+            if (activeStabilizedStroke?.Device == e.MouseDevice) FinishStabilizedStroke();
             if (voiceHold?.Device == e.MouseDevice) FinishVoiceHold();
             if (eraseDevice == e.MouseDevice) FinishErase();
         };
         ink.MouseLeave += (_, _) =>
         {
-            drawing = false;
+            if (activeStabilizedStroke is null) drawing = false;
             ClearHover();
         };
         ink.StylusOutOfRange += (_, e) =>
         {
+            if (activeStabilizedStroke?.Device == e.StylusDevice) FinishStabilizedStroke();
             if (voiceHold?.Device == e.StylusDevice) FinishVoiceHold();
             if (eraseDevice == e.StylusDevice) FinishErase();
             ClearHover();
@@ -165,13 +204,18 @@ internal sealed partial class OverlayWindow
         ink.PreviewStylusInAirMove += (_, e) => QueueHover(e.GetPosition(ink));
     }
 
-    private bool BeginPointer(InputDevice device, Point point)
+    private bool BeginPointer(InputDevice device, Point point, StylusPoint? sample = null)
     {
-        if (IsSaving || EraseInProgress || voiceHold is not null || noteDrag is not null) return true;
+        if (IsSaving || EraseInProgress || activeStabilizedStroke is not null || voiceHold is not null || noteDrag is not null) return true;
         if (!erasing && TryBeginVoiceHold(device, point)) return true;
         ClearHover();
         if (!erasing)
         {
+            if (Smoothing != StrokeSmoothing.Off)
+            {
+                BeginStabilizedStroke(device, sample ?? new StylusPoint(point.X, point.Y));
+                return true;
+            }
             drawing = true;
             return false;
         }

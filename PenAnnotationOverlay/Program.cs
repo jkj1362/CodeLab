@@ -66,6 +66,19 @@ internal static class Program
         bool captureBlocked = false;
         long penWakeAt = 0;
         int pendingPenRequest = 0;
+        const string settingsKey = PenDisplay.SettingsKey;
+        const string smoothingValue = "StrokeSmoothing";
+        StrokeSmoothing smoothing = StrokeSmoothing.Off;
+        try
+        {
+            using RegistryKey? settings = Registry.CurrentUser.OpenSubKey(settingsKey);
+            if (settings?.GetValue(smoothingValue) is int value && Enum.IsDefined((StrokeSmoothing)value))
+                smoothing = (StrokeSmoothing)value;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            // Use the default when the preferences cannot be read.
+        }
 
         void RefreshPenWake()
         {
@@ -93,7 +106,7 @@ internal static class Program
 
         OverlayWindow CreateOverlay(Forms.Screen display)
         {
-            var window = new OverlayWindow(display.Bounds);
+            var window = new OverlayWindow(display.Bounds) { Smoothing = smoothing };
             window.NewFrameRequested += (_, _) => QueueToggle(true, window.IsPlainBoard);
             window.HideRequested += (_, _) => HideOverlay();
             window.DrawingModeChanged += (_, _) =>
@@ -119,7 +132,6 @@ internal static class Program
             return window;
         }
 
-        const string settingsKey = PenDisplay.SettingsKey;
         void OpenOnSelectedDisplay(bool draw, bool reset = false, bool plain = false)
         {
             if (changingFrame || overlay?.IsSaving == true) return;
@@ -275,6 +287,36 @@ internal static class Program
         displayMenu.DropDownClosed += (_, _) => ScreenBadge.HideAll();
         menu.Closed += (_, _) => ScreenBadge.HideAll();
         menu.Items.Add(displayMenu);
+        var smoothingMenu = new Forms.ToolStripMenuItem("손떨림 보정");
+        foreach (var (strength, label) in new[]
+                 {
+                     (StrokeSmoothing.Off, "끄기"),
+                     (StrokeSmoothing.Light, "약하게"),
+                     (StrokeSmoothing.Strong, "강하게")
+                 })
+        {
+            var item = new Forms.ToolStripMenuItem(label);
+            smoothingMenu.DropDownOpening += (_, _) => item.Checked = smoothing == strength;
+            item.Click += (_, _) =>
+            {
+                if (smoothing == strength) return;
+                try
+                {
+                    using RegistryKey key = Registry.CurrentUser.CreateSubKey(settingsKey);
+                    key.SetValue(smoothingValue, (int)strength, RegistryValueKind.DWord);
+                }
+                catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+                {
+                    MessageBox.Show(error.Message, "손떨림 보정 설정을 저장할 수 없습니다");
+                    return;
+                }
+
+                smoothing = strength;
+                foreach (var window in displays.Values) window.Smoothing = strength;
+            };
+            smoothingMenu.DropDownItems.Add(item);
+        }
+        menu.Items.Add(smoothingMenu);
         const string startupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string startupName = "PenAnnotationOverlay";
         var startOnLogin = new Forms.ToolStripMenuItem("Windows 로그인 시 시작");

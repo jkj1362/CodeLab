@@ -30,7 +30,8 @@ internal sealed partial class OverlayWindow
 
     private void ApplyInkEditingMode()
     {
-        var mode = erasing || voiceInkSuspended || noteDrag is not null ? InkCanvasEditingMode.None : InkCanvasEditingMode.Ink;
+        var mode = erasing || voiceInkSuspended || noteDrag is not null || Smoothing != StrokeSmoothing.Off
+            ? InkCanvasEditingMode.None : InkCanvasEditingMode.Ink;
         ink.EditingMode = ink.EditingModeInverted = mode;
     }
 
@@ -86,19 +87,32 @@ internal sealed partial class OverlayWindow
         }
         // This stroke begins with a standard point. Keep device-specific properties
         // such as tilt out of the collection while preserving position and pressure.
-        var inkPoint = new StylusPoint(sample.X, sample.Y, sample.PressureFactor);
+        var inkPoint = StrokeStabilizer.Normalize(sample);
         if (hold.Drag is null)
         {
             if ((point - hold.Origin).Length < 8) return;
             hold.Cancellation.Cancel();
             ClearHover();
-            hold.Drag = new Stroke(new StylusPointCollection { new StylusPoint(hold.Origin.X, hold.Origin.Y), inkPoint },
-                ink.DefaultDrawingAttributes.Clone());
+            var origin = new StylusPoint(hold.Origin.X, hold.Origin.Y, Smoothing == StrokeSmoothing.Off ? 0.5f : sample.PressureFactor);
+            var attributes = ink.DefaultDrawingAttributes.Clone();
+            var points = new StylusPointCollection { origin };
+            if (Smoothing == StrokeSmoothing.Off) points.Add(inkPoint);
+            else
+            {
+                attributes.FitToCurve = false;
+                hold.Filter = new StrokeStabilizer(Smoothing, origin);
+                if (hold.Filter.Pull(sample) is StylusPoint first) points.Add(first);
+            }
+            hold.Drag = new Stroke(points, attributes);
             ink.Strokes.Add(hold.Drag);
         }
-        else
+        else if (hold.Filter is null)
         {
             hold.Drag.StylusPoints.Add(inkPoint);
+        }
+        else if (hold.Filter.Pull(sample) is StylusPoint stabilized)
+        {
+            hold.Drag.StylusPoints.Add(stabilized);
         }
     }
 
@@ -198,6 +212,7 @@ internal sealed partial class OverlayWindow
         internal CancellationTokenSource Cancellation { get; } = new();
         internal VoiceMenu? Menu { get; set; }
         internal Stroke? Drag { get; set; }
+        internal StrokeStabilizer? Filter { get; set; }
     }
 
 }

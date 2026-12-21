@@ -55,8 +55,9 @@ internal sealed partial class OverlayWindow : Window
     private Point hoverPoint;
     private long savedRevision, revision, nextRevision;
 
-    internal bool HasUnsavedChanges => HasPendingNotes || revision != savedRevision;
+    internal bool HasUnsavedChanges => activeStabilizedStroke is not null || HasPendingNotes || revision != savedRevision;
     internal bool IsSaving { get; private set; }
+    private const double ToolbarTopOffset = 64;
     private const string ExitGlyph = "M5,5 L13,13 M13,5 L5,13";
     private Button exitButton = null!;
     internal bool IsDrawingMode { get; private set; }
@@ -128,6 +129,7 @@ internal sealed partial class OverlayWindow : Window
         ink.Cursor = DrawCursor;
         Deactivated += (_, _) =>
         {
+            FinishStabilizedStroke();
             CancelEraserKey();
             FinishVoiceHold();
             FinishNoteDrag();
@@ -136,6 +138,7 @@ internal sealed partial class OverlayWindow : Window
         };
         IsVisibleChanged += (_, _) =>
         {
+            if (!IsVisible) FinishStabilizedStroke();
             drawing = false;
             FinishErase();
             ClearHover();
@@ -169,6 +172,7 @@ internal sealed partial class OverlayWindow : Window
     internal void SetDrawingMode(bool useDrawing, bool plain = false)
     {
         plain &= useDrawing;
+        FinishStabilizedStroke();
         FinishVoiceHold();
         FinishNoteDrag();
         CancelEraserKey();
@@ -192,11 +196,10 @@ internal sealed partial class OverlayWindow : Window
         artwork.Visibility = tint.Visibility = drawingBorder.Visibility = voiceUi.Visibility =
             useDrawing ? Visibility.Visible : Visibility.Collapsed;
         drawingTools.Visibility = statusLayer.Visibility = useDrawing ? Visibility.Visible : Visibility.Collapsed;
-        // The toolbar rests just above the taskbar, clear of a browser's tab strip.
+        // Leave room for a browser's tab strip in both cursor and draw modes.
         DpiScale toolbarDpi = VisualTreeHelper.GetDpi(this);
-        double taskbarInset = Math.Max(0, bounds.Bottom - WorkArea.Bottom) / toolbarDpi.DpiScaleY;
-        toolbar.Margin = useDrawing ? new Thickness(12, 12, 12, 12 + taskbarInset) : new Thickness(12);
-        toolbar.VerticalAlignment = useDrawing ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+        double taskbarInset = Math.Max(0, WorkArea.Top - bounds.Top) / toolbarDpi.DpiScaleY;
+        toolbar.Margin = useDrawing ? new Thickness(12, 12 + ToolbarTopOffset + taskbarInset, 12, 12) : new Thickness(12);
         if (useDrawing) SetToolContent(exitButton, "드로우 끄기 · 커서 모드로", ExitGlyph, "Esc");
         else SetToolContent(exitButton, "도구 막대 숨기기", ExitGlyph, null);
         modeLabel.Text = !useDrawing ? "커서 · Alt+Q 일반 드로우 · Alt+A 오버레이"
@@ -241,7 +244,8 @@ internal sealed partial class OverlayWindow : Window
     {
         int width = Math.Clamp((int)Math.Ceiling(desired.Width * dpi.DpiScaleX), 1, monitor.Width);
         int height = Math.Clamp((int)Math.Ceiling(desired.Height * dpi.DpiScaleY), 1, monitor.Height);
-        return new Drawing.Rectangle(monitor.Left + (monitor.Width - width) / 2, Math.Max(monitor.Top, area.Bottom - height), width, height);
+        int top = Math.Clamp(area.Top + (int)Math.Round(ToolbarTopOffset * dpi.DpiScaleY), monitor.Top, monitor.Bottom - height);
+        return new Drawing.Rectangle(monitor.Left + (monitor.Width - width) / 2, top, width, height);
     }
 
     private IntPtr AllowNormalCursor(IntPtr handle, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -386,7 +390,7 @@ internal sealed partial class OverlayWindow : Window
         {
             Child = status, Style = style, Background = Navy, Padding = new Thickness(8),
             Margin = new Thickness(12), CornerRadius = new CornerRadius(8),
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom
         };
     }
     private Stroke? FindAnnotation(Point point)
