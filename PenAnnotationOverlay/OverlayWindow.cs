@@ -55,7 +55,7 @@ internal sealed partial class OverlayWindow : Window
     private Point hoverPoint;
     private long savedRevision, revision, nextRevision;
 
-    internal bool HasUnsavedChanges => activeStabilizedStroke is not null || HasPendingNotes || revision != savedRevision;
+    internal bool HasUnsavedChanges => activeStabilizedStroke is not null || revision != savedRevision;
     internal bool IsSaving { get; private set; }
     private const double ToolbarTopOffset = 64;
     private const string ExitGlyph = "M5,5 L13,13 M13,5 L5,13";
@@ -103,20 +103,11 @@ internal sealed partial class OverlayWindow : Window
         artwork.Children.Add(highlight);
         artwork.Children.Add(ink);
         artwork.Children.Add(markers);
-        artwork.Children.Add(noteLayer);
-        noteLayer.SizeChanged += (_, _) =>
-        {
-            foreach (VoiceNote note in voiceNotes.Values) PositionVoiceNote(note);
-        };
         ink.DefaultDrawingAttributes = new DrawingAttributes
         {
             Color = PenColors[0].Color, Width = 4, Height = 4, FitToCurve = true, IgnorePressure = false
         };
-        ink.StrokeCollected += (_, e) =>
-        {
-            if (voiceInkSuspended || noteDrag is not null) ink.Strokes.Remove(e.Stroke);
-            else Track(() => ink.Strokes.Remove(e.Stroke));
-        };
+        ink.StrokeCollected += (_, e) => Track(() => ink.Strokes.Remove(e.Stroke));
         WirePointerInput();
         hoverTimer.Tick += (_, _) =>
         {
@@ -131,8 +122,6 @@ internal sealed partial class OverlayWindow : Window
         {
             FinishStabilizedStroke();
             CancelEraserKey();
-            FinishVoiceHold();
-            FinishNoteDrag();
             FinishErase();
             ClearHover();
         };
@@ -154,9 +143,9 @@ internal sealed partial class OverlayWindow : Window
         root.Children.Add(drawingBorder);
         toolbar = BuildToolbar();
         root.Children.Add(toolbar);
+        WireToolbarDrag();
         statusLayer.Children.Add(BuildStatus());
         root.Children.Add(statusLayer);
-        root.Children.Add(voiceUi);
         Content = root;
         SetDrawingMode(false);
     }
@@ -172,9 +161,8 @@ internal sealed partial class OverlayWindow : Window
     internal void SetDrawingMode(bool useDrawing, bool plain = false)
     {
         plain &= useDrawing;
+        FinishToolbarDrag();
         FinishStabilizedStroke();
-        FinishVoiceHold();
-        FinishNoteDrag();
         CancelEraserKey();
         FinishErase();
         ResetEraser();
@@ -193,13 +181,14 @@ internal sealed partial class OverlayWindow : Window
         ClearHover();
         status.Text = IdleHint;
         status.ToolTip = null;
-        artwork.Visibility = tint.Visibility = drawingBorder.Visibility = voiceUi.Visibility =
+        artwork.Visibility = tint.Visibility = drawingBorder.Visibility =
             useDrawing ? Visibility.Visible : Visibility.Collapsed;
         drawingTools.Visibility = statusLayer.Visibility = useDrawing ? Visibility.Visible : Visibility.Collapsed;
         // Leave room for a browser's tab strip in both cursor and draw modes.
         DpiScale toolbarDpi = VisualTreeHelper.GetDpi(this);
         double taskbarInset = Math.Max(0, WorkArea.Top - bounds.Top) / toolbarDpi.DpiScaleY;
-        toolbar.Margin = useDrawing ? new Thickness(12, 12 + ToolbarTopOffset + taskbarInset, 12, 12) : new Thickness(12);
+        toolbar.Margin = useDrawing ? new Thickness(ToolbarMargin, ToolbarMargin + ToolbarTopOffset + taskbarInset, ToolbarMargin, ToolbarMargin)
+            : new Thickness(ToolbarMargin);
         if (useDrawing) SetToolContent(exitButton, "드로우 끄기 · 커서 모드로", ExitGlyph, "Esc");
         else SetToolContent(exitButton, "도구 막대 숨기기", ExitGlyph, null);
         modeLabel.Text = !useDrawing ? "커서 · Alt+Q 일반 드로우 · Alt+A 오버레이"
@@ -214,6 +203,7 @@ internal sealed partial class OverlayWindow : Window
                 PlaceCompact(toolbar.DesiredSize, dpi);
             }
         }
+        ApplyToolbarOffset();
         if (useDrawing)
         {
             Activate();
@@ -238,14 +228,19 @@ internal sealed partial class OverlayWindow : Window
     }
 
     private void PlaceCompact(Size desired, DpiScale dpi) =>
-        Native.Place(this, CompactBounds(bounds, WorkArea, desired, dpi));
+        Native.Place(this, CompactBounds(bounds, WorkArea, desired, dpi, toolbarOffset));
 
-    private static Drawing.Rectangle CompactBounds(Drawing.Rectangle monitor, Drawing.Rectangle area, Size desired, DpiScale dpi)
+    private static Drawing.Rectangle CompactBounds(Drawing.Rectangle monitor, Drawing.Rectangle area, Size desired, DpiScale dpi, Vector offset)
     {
         int width = Math.Clamp((int)Math.Ceiling(desired.Width * dpi.DpiScaleX), 1, monitor.Width);
         int height = Math.Clamp((int)Math.Ceiling(desired.Height * dpi.DpiScaleY), 1, monitor.Height);
         int top = Math.Clamp(area.Top + (int)Math.Round(ToolbarTopOffset * dpi.DpiScaleY), monitor.Top, monitor.Bottom - height);
-        return new Drawing.Rectangle(monitor.Left + (monitor.Width - width) / 2, top, width, height);
+        // The window includes the toolbar's transparent margin, which may hang over the edge.
+        offset = ClampToolbarOffset(offset, new Size(Math.Max(0, desired.Width - 2 * ToolbarMargin),
+            Math.Max(0, desired.Height - 2 * ToolbarMargin)), monitor, area, dpi);
+        return new Drawing.Rectangle(
+            monitor.Left + (monitor.Width - width) / 2 + (int)Math.Round(offset.X * dpi.DpiScaleX),
+            top + (int)Math.Round(offset.Y * dpi.DpiScaleY), width, height);
     }
 
     private IntPtr AllowNormalCursor(IntPtr handle, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -274,6 +269,13 @@ internal sealed partial class OverlayWindow : Window
             return button;
         }
 
+        tools.Children.Add(new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse("M3,3 V3 M3,9 V9 M3,15 V15 M9,3 V3 M9,9 V9 M9,15 V15"), Stroke = Aqua, StrokeThickness = 3,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            Width = 12, Height = 18, Margin = new Thickness(6, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "끌어서 도구 막대 옮기기"
+        });
         tools.Children.Add(modeLabel);
         for (int i = 0; i < PenColors.Length; i++)
         {
@@ -313,7 +315,7 @@ internal sealed partial class OverlayWindow : Window
         return new Border
         {
             Child = tools, Background = Navy, BorderBrush = Aqua, BorderThickness = new Thickness(2),
-            CornerRadius = new CornerRadius(12), Padding = new Thickness(8), Margin = new Thickness(12),
+            CornerRadius = new CornerRadius(12), Padding = new Thickness(8), Margin = new Thickness(ToolbarMargin),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top
         };
     }
@@ -413,14 +415,14 @@ internal sealed partial class OverlayWindow : Window
 
     private void QueueHover(Point point)
     {
-        if (drawing || EraseInProgress || voiceHold is not null || IsSaving || !IsDrawingMode) return;
+        if (drawing || EraseInProgress || IsSaving || !IsDrawingMode) return;
         pendingHover = point;
         if (!hoverTimer.IsEnabled) hoverTimer.Start();
     }
 
     private void UpdateHover(Point point)
     {
-        if (drawing || EraseInProgress || voiceHold is not null || IsSaving) return;
+        if (drawing || EraseInProgress || IsSaving) return;
         Stroke? candidate = FindAnnotation(point);
         hoverPoint = point;
         if (candidate == hovered) return;
@@ -450,16 +452,7 @@ internal sealed partial class OverlayWindow : Window
 
     private void ProcessKey(object sender, KeyEventArgs e)
     {
-        if (!IsDrawingMode || IsSaving || voiceHold is not null || noteDrag is not null) return;
-        if (Keyboard.FocusedElement is TextBox)
-        {
-            if (e.Key == Key.Escape)
-            {
-                ink.Focus();
-                e.Handled = true;
-            }
-            return;
-        }
+        if (!IsDrawingMode || IsSaving) return;
         if (e.Key == Key.System && e.SystemKey == Key.Z && Keyboard.Modifiers == ModifierKeys.Alt)
         {
             e.Handled = true;

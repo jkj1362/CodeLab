@@ -1,3 +1,5 @@
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Ink;
 using System.Windows.Input;
 
@@ -18,6 +20,19 @@ internal sealed partial class OverlayWindow
             ApplyInkEditingMode();
         }
     }
+
+    private void ApplyInkEditingMode()
+    {
+        var mode = erasing || Smoothing != StrokeSmoothing.Off ? InkCanvasEditingMode.None : InkCanvasEditingMode.Ink;
+        ink.EditingMode = ink.EditingModeInverted = mode;
+    }
+
+    private static bool CapturePointer(InputDevice device, IInputElement? element) => device switch
+    {
+        StylusDevice stylus => stylus.Capture(element),
+        MouseDevice mouse => mouse.Capture(element),
+        _ => false
+    };
 
     private void BeginStabilizedStroke(InputDevice device, StylusPoint sample)
     {

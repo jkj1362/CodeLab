@@ -68,52 +68,77 @@ internal sealed partial class OverlayWindow
 
     private void ClearAllAnnotations()
     {
-        if (drawing || EraseInProgress || voiceHold is not null || IsSaving || noteDrag is not null) return;
+        if (drawing || EraseInProgress || IsSaving) return;
         if (ink.Strokes.Count == 0) return;
 
         Stroke[] strokes = ink.Strokes.ToArray();
         KeyValuePair<Stroke, NumberTag>[] tagSnapshot = tags.ToArray();
-        KeyValuePair<Stroke, VoiceNote>[] noteSnapshot = voiceNotes.ToArray();
         ClearHover();
         ink.Strokes.Clear();
         foreach (var pair in tagSnapshot) SetTag(pair.Key, null);
-        foreach (var pair in noteSnapshot) SetVoiceNote(pair.Key, null);
         Track(() =>
         {
             ink.Strokes.Add(new StrokeCollection(strokes));
             foreach (var pair in tagSnapshot) SetTag(pair.Key, pair.Value);
-            foreach (var pair in noteSnapshot) SetVoiceNote(pair.Key, pair.Value);
         });
         status.Text = "모든 선을 지웠습니다 · Ctrl+Z로 되돌리기";
     }
 
-    // High-contrast ring + crosshair so the pen position stays visible on any background.
-    private static Cursor CreateDrawCursor(Drawing.Color color) => CreateCursor(48, g =>
+    // A pencil in the pen colour. Its tip is the exact point that draws.
+    private static Cursor CreateDrawCursor(Drawing.Color color) => CreateCursor(48, new Drawing.Point(5, 42), g =>
     {
-        const float center = 24f;
-        DrawMark(g, Drawing.Color.Black, 6f, center);
-        DrawMark(g, color, 3f, center);
+        const float half = 5.5f, wood = 14f, end = 48f;
+        using var outline = new Drawing.Pen(Drawing.Color.Black, 2.5f) { LineJoin = Drawing2D.LineJoin.Round };
+        using var body = new Drawing.SolidBrush(color);
+        using var shade = new Drawing.SolidBrush(Drawing.Color.FromArgb(70, Drawing.Color.Black));
+        using var woodBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(240, 205, 160));
+        using var metal = new Drawing.SolidBrush(Drawing.Color.FromArgb(190, 198, 206));
+        using var rubber = new Drawing.SolidBrush(Drawing.Color.FromArgb(244, 132, 150));
+        Drawing.PointF[] shape = [new(0, 0), new(wood, -half), new(end, -half), new(end, half), new(wood, half)];
+
+        g.DrawPolygon(outline, shape);
+        g.FillPolygon(woodBrush, shape);
+        g.FillPolygon(body, new Drawing.PointF[] { new(0, 0), new(6, -half * 6 / wood), new(6, half * 6 / wood) });
+        g.FillRectangle(body, wood, -half, 25, half * 2);
+        g.FillRectangle(shade, wood, half - 3.5f, 25, 3.5f);
+        g.FillRectangle(metal, 39, -half, 3.5f, half * 2);
+        g.FillRectangle(rubber, 42.5f, -half, end - 42.5f, half * 2);
     });
 
-    // A ring the size of the eraser, so it shows what will be wiped.
-    private static Cursor CreateEraserCursor() => CreateCursor(48, g =>
+    // A block eraser in a sleeve. The round rubber end is centred on the pointer and as wide as the
+    // eraser, so it covers what will be wiped.
+    private static Cursor CreateEraserCursor() => CreateCursor(48, new Drawing.Point(13, 34), g =>
     {
-        const float center = 24f;
-        float r = (float)EraserDiameter / 2f;
-        using var outer = new Drawing.Pen(Drawing.Color.Black, 5f);
-        using var inner = new Drawing.Pen(Drawing.Color.White, 2f);
-        g.DrawEllipse(outer, center - r, center - r, r * 2, r * 2);
-        g.DrawEllipse(inner, center - r, center - r, r * 2, r * 2);
-        g.FillEllipse(Drawing.Brushes.White, center - 1.5f, center - 1.5f, 3f, 3f);
+        const float r = (float)EraserDiameter / 2f, sleeve = 10f, end = 31f;
+        using var shape = new Drawing2D.GraphicsPath();
+        shape.AddArc(-r, -r, r * 2, r * 2, 90, 180);
+        shape.AddLine(0, -r, end, -r);
+        shape.AddLine(end, -r, end, r);
+        shape.CloseFigure();
+        using var halo = new Drawing.Pen(Drawing.Color.White, 5f) { LineJoin = Drawing2D.LineJoin.Round };
+        using var outline = new Drawing.Pen(Drawing.Color.Black, 2.5f) { LineJoin = Drawing2D.LineJoin.Round };
+        using var rubber = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 150, 168));
+        using var cover = new Drawing.SolidBrush(Drawing.Color.FromArgb(52, 120, 220));
+        using var shade = new Drawing.SolidBrush(Drawing.Color.FromArgb(60, Drawing.Color.Black));
+
+        g.DrawPath(halo, shape);
+        g.DrawPath(outline, shape);
+        g.FillPath(rubber, shape);
+        g.FillRectangle(cover, sleeve, -r, end - sleeve, r * 2);
+        g.FillRectangle(Drawing.Brushes.White, sleeve + 7, -r, 6, r * 2);
+        g.FillRectangle(shade, sleeve, r - 5, end - sleeve, 5);
     });
 
-    private static Cursor CreateCursor(int size, Action<Drawing.Graphics> paint)
+    // Paints with the origin on the hotspot and the x axis pointing up and to the right, along the tool.
+    private static Cursor CreateCursor(int size, Drawing.Point hotspot, Action<Drawing.Graphics> paint)
     {
         using var bitmap = new Drawing.Bitmap(size, size, Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (Drawing.Graphics g = Drawing.Graphics.FromImage(bitmap))
         {
             g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias;
             g.Clear(Drawing.Color.Transparent);
+            g.TranslateTransform(hotspot.X, hotspot.Y);
+            g.RotateTransform(-45);
             paint(g);
         }
 
@@ -121,7 +146,7 @@ internal sealed partial class OverlayWindow
         IntPtr maskHandle = CreateBitmap(size, size, 1, 1, IntPtr.Zero);
         try
         {
-            var info = new IconInfo { IsIcon = false, HotspotX = size / 2, HotspotY = size / 2, Mask = maskHandle, Color = bitmapHandle };
+            var info = new IconInfo { IsIcon = false, HotspotX = hotspot.X, HotspotY = hotspot.Y, Mask = maskHandle, Color = bitmapHandle };
             IntPtr cursor = CreateIconIndirect(ref info);
             if (cursor == IntPtr.Zero) return Cursors.Cross;
             return CursorInteropHelper.Create(new SafeFileHandle(cursor, ownsHandle: false));
@@ -131,16 +156,6 @@ internal sealed partial class OverlayWindow
             DeleteObject(bitmapHandle);
             DeleteObject(maskHandle);
         }
-    }
-
-    private static void DrawMark(Drawing.Graphics g, Drawing.Color color, float width, float c)
-    {
-        using var pen = new Drawing.Pen(color, width) { StartCap = Drawing2D.LineCap.Round, EndCap = Drawing2D.LineCap.Round };
-        g.DrawEllipse(pen, c - 9, c - 9, 18, 18);
-        g.DrawLine(pen, c - 20, c, c - 13, c);
-        g.DrawLine(pen, c + 13, c, c + 20, c);
-        g.DrawLine(pen, c, c - 20, c, c - 13);
-        g.DrawLine(pen, c, c + 13, c, c + 20);
     }
 
     [StructLayout(LayoutKind.Sequential)]

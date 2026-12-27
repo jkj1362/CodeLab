@@ -12,7 +12,7 @@ internal sealed partial class OverlayWindow
 {
     private async Task ExportAsync(bool copy)
     {
-        if (IsSaving || drawing || EraseInProgress || voiceHold is not null || noteDrag is not null) return;
+        if (IsSaving || drawing || EraseInProgress) return;
         IsSaving = true;
         try
         {
@@ -67,16 +67,8 @@ internal sealed partial class OverlayWindow
         double dpiX = 96 * bounds.Width / width;
         double dpiY = 96 * bounds.Height / height;
         var annotations = new RenderTargetBitmap(bounds.Width, bounds.Height, dpiX, dpiY, PixelFormats.Pbgra32);
-        foreach (VoiceNote note in voiceNotes.Values) note.UpdatePresentation(forExport: true);
-        try
-        {
-            artwork.UpdateLayout();
-            annotations.Render(artwork);
-        }
-        finally
-        {
-            foreach (VoiceNote note in voiceNotes.Values) note.UpdatePresentation();
-        }
+        artwork.UpdateLayout();
+        annotations.Render(artwork);
 
         BitmapSource? screen = null;
         if (!IsPlainBoard)
